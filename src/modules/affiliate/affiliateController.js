@@ -94,3 +94,67 @@ export const getAffiliateDashboard = async(req, res) => {
         res.status(500).json({ error: 'فشل في جلب لوحة المسوق', details: error.message });
     }
 };
+
+
+export const requestPayout = async(req, res) => {
+    try {
+        const affiliateId = req.user.affiliateId;
+        const { amount, method, payoutDetails } = req.body;
+
+        const numericAmount = Number(amount);
+        if (!numericAmount || numericAmount <= 0) {
+            return res.status(400).json({ error: 'يرجى إدخال مبلغ سحب صحيح' });
+        }
+
+        if (!method || !payoutDetails) {
+            return res.status(400).json({ error: 'يرجى تحديد طريقة السحب وتفاصيل الحساب' });
+        }
+
+        const affiliate = await Affiliate.findById(affiliateId);
+        if (!affiliate) {
+            return res.status(404).json({ error: 'بيانات المسوق غير موجودة' });
+        }
+
+        // تهيئة كائن المحفظة وقيمها إن لم تكن موجودة
+        if (!affiliate.wallet) {
+            affiliate.wallet = { totalEarned: 0, currentBalance: 0, payoutHistory: [] };
+        }
+        affiliate.wallet.currentBalance = Number(affiliate.wallet.currentBalance) || 0;
+
+        // التحقق الصارم من كفاية الرصيد
+        if (affiliate.wallet.currentBalance < numericAmount) {
+            return res.status(400).json({
+                error: 'الرصيد المتاح غير كافٍ لإتمام طلب السحب',
+                currentBalance: affiliate.wallet.currentBalance
+            });
+        }
+
+        // توليد مرجع فريد للعملية
+        const reference = `PAY-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+        // خصم المبلغ وإضافته إلى سجل العمليات payoutHistory
+        affiliate.wallet.currentBalance -= numericAmount;
+        affiliate.wallet.payoutHistory.push({
+            amount: numericAmount,
+            payoutDate: new Date(),
+            method: `${method} (${payoutDetails})`,
+            reference
+        });
+
+        await affiliate.save();
+
+        res.status(200).json({
+            status: 'success',
+            message: 'تم تسجيل طلب السحب بنجاح وسيتم التحويل خلال 24 ساعة عمل',
+            data: {
+                requestedAmount: numericAmount,
+                remainingBalance: affiliate.wallet.currentBalance,
+                reference,
+                method,
+                payoutDetails
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل في إرسال طلب السحب', details: error.message });
+    }
+};
