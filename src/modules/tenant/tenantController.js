@@ -82,3 +82,30 @@ export const registerTenant = async(req, res) => {
         res.status(500).json({ error: 'فشل في إتمام عملية التسجيل، يرجى المحاولة لاحقاً', details: error.message });
     }
 };
+
+export const checkSubdomainAvailability = async(req, res) => {
+    try {
+        const { subdomain } = req.query;
+
+        if (!subdomain) {
+            return res.status(400).json({ error: 'يرجى إدخال اسم النطاق للفحص' });
+        }
+
+        const cleanSubdomain = subdomain.toLowerCase().trim();
+        const reservedWords = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app'];
+
+        if (reservedWords.includes(cleanSubdomain)) {
+            return res.status(200).json({ available: false, message: 'هذا النطاق محجوز للنظام' });
+        }
+
+        const existingTenant = await Tenant.findOne({ subdomain: cleanSubdomain });
+
+        if (existingTenant) {
+            return res.status(200).json({ available: false, message: 'اسم النطاق غير متاح' });
+        }
+
+        res.status(200).json({ available: true, message: 'اسم النطاق متاح للاستخدام' });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل في فحص النطاق', details: error.message });
+    }
+};

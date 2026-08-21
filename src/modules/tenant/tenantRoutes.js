@@ -1,10 +1,10 @@
 // src/modules/tenant/tenantRoutes.js
 import express from 'express';
-import { registerTenant } from './tenantController.js';
+import { registerTenant, checkSubdomainAvailability } from './tenantController.js'; // <-- أضف checkSubdomainAvailability هنا
 
 const router = express.Router();
 
-// مسار التسجيل العام لإنشاء مساحة سحابية جديدة
+router.get('/check-subdomain', checkSubdomainAvailability);
 router.post('/register', registerTenant);
 
 export default router;
