@@ -8,6 +8,7 @@ import affiliateRoutes from './modules/affiliate/affiliateRoutes.js';
 import { resolveTenant } from './middlewares/tenantResolver.js';
 import billingRoutes from './modules/billing/billingRoutes.js';
 import appModuleRoutes from './modules/app_module/appModuleRoutes.js';
+import posRoutes from './modules/pos/posRoutes.js';
 
 dotenv.config();
 
@@ -31,6 +32,8 @@ app.use('/api/v1/tenants', tenantRoutes);
 app.use('/api/v1/affiliates', affiliateRoutes);
 app.use('/api/v1/billing', billingRoutes);
 app.use('/api/v1/modules', appModuleRoutes);
+app.use('/api/v1/pos', posRoutes);
+
 // معالجة الروابط غير الموجودة
 app.use((req, res) => {
     res.status(404).json({ error: `المسار المطلوب غير موجود: ${req.originalUrl}` });

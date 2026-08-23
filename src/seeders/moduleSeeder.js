@@ -5,60 +5,37 @@ import AppModule from '../models/AppModule.js';
 
 dotenv.config();
 
-const initialModules = [{
-        moduleKey: 'shipping',
-        name: 'إدارة الشحن والعمليات اللوجستية',
-        description: 'نظام سحابي شامل لإدارة بوالص الشحن، تتبع المناديب، وحساب العمولات وإرسال الإشعارات للعملاء فورياً.',
-        iconName: 'Truck',
-        isPopular: true,
-        features: ['إدارة المناديب وتطبيق مخصص', 'بوالص شحن وباركود ذكي', 'حساب عمولات وضرائب دقيقة'],
-        pricing: {
-            monthly: { SAR: 399, EGP: 3500 },
-            yearly: { SAR: 3990, EGP: 35000 }
-        },
-        affiliateCommissionRate: 0.25
+const posModule = {
+    moduleKey: 'pos',
+    name: 'نقاط البيع السحابية وإدارة المخازن والشيفتات',
+    description: 'نظام كاشير ومخازن متكامل للمطاعم، الكافيهات، والأنشطة التجارية، مع إدارة عهدة الكاشير والشيفتات والفواتير المتوافقة مع متطلبات الزكاة والضريبة.',
+    iconName: 'Store',
+    isPopular: true,
+    category: 'retail_and_food',
+    features: [
+        'كاشير سريع متوافق مع شاشات اللمس والباركود',
+        'إدارة جرد المخزون وتنبيهات نواقص الأصناف',
+        'إدارة شيفتات الكاشير وعجز وفائض الدرج والمصروفات النثرية',
+        'فواتير إلكترونية مبسطة بـ QR Code',
+        'تقارير أرباح ومبيعات لحظية حسب الكاشير والفرع'
+    ],
+    pricing: {
+        monthly: { SAR: 249, EGP: 2000 },
+        yearly: { SAR: 2490, EGP: 20000 }
     },
-    {
-        moduleKey: 'pos',
-        name: 'نقاط البيع السحابية (Cloud POS)',
-        description: 'حل متكامل لإدارة المبيعات، الفواتير الإلكترونية، وحركة المخزون متعدد الفروع من أي متصفح.',
-        iconName: 'Store',
-        features: ['طباعة فواتير حرارية وسريعة', 'جرد المخزون وتنبيهات النواقص', 'تقارير الأرباح والمبيعات اليومية'],
-        pricing: {
-            monthly: { SAR: 249, EGP: 2000 },
-            yearly: { SAR: 2490, EGP: 20000 }
-        },
-        affiliateCommissionRate: 0.25
-    },
-    {
-        moduleKey: 'playstation',
-        name: 'إدارة صالات الألعاب والكافيهات',
-        description: 'التحكم في حجوزات الغرف، حساب الوقت بالدقيقة (فردي وزوجي)، وإدارة طلبات المشروبات والمأكولات.',
-        iconName: 'Gamepad2',
-        features: ['توقيت ذكي للطاولات والغرف', 'منيو كافيه ومطبخ مدمج', 'تقارير الشيفتات والإيرادات'],
-        pricing: {
-            monthly: { SAR: 199, EGP: 1500 },
-            yearly: { SAR: 1990, EGP: 15000 }
-        },
-        affiliateCommissionRate: 0.25
-    }
-];
+    affiliateCommissionRate: 0.25
+};
 
-const seedModules = async() => {
+const seed = async() => {
     try {
         await mongoose.connect(process.env.CENTRAL_DB_URI);
-        console.log('⚡ Connected to DB for seeding...');
-
-        for (const mod of initialModules) {
-            await AppModule.findOneAndUpdate({ moduleKey: mod.moduleKey }, mod, { upsert: true, new: true });
-        }
-
-        console.log('✅ Dynamic Modules Seeded Successfully!');
+        await AppModule.findOneAndUpdate({ moduleKey: 'pos' }, posModule, { upsert: true, new: true });
+        console.log('✅ تم تسجيل وتحديث نظام POS والمخازن بنجاح!');
         process.exit(0);
-    } catch (error) {
-        console.error('❌ Seeding Error:', error);
+    } catch (err) {
+        console.error('❌ خطأ:', err);
         process.exit(1);
     }
 };
 
-seedModules();
+seed();
