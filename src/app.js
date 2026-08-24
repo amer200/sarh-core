@@ -15,7 +15,7 @@ dotenv.config();
 const app = express();
 
 // إعدادات الميدل وير العامة
-app.use(cors({ origin: true, credentials: true }));
+app.use(cors({ origin: '*' }));
 app.use(express.json());
 
 // كشف النطاق الفرعي وتحديد المستأجر تلقائياً
