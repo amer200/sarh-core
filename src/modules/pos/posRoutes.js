@@ -4,7 +4,14 @@ import { protect } from '../../middlewares/auth.js';
 import { resolveTenant } from '../../middlewares/tenantIsolation.js';
 import { createProduct, getProducts, updateStock } from './productController.js';
 import { openShift, getCurrentShift, addExpense, closeShift } from './shiftController.js';
-import { createSaleOrder, getSalesOrders, getPosAnalytics } from './posController.js';
+import {
+    createSaleOrder,
+    getSalesOrders,
+    getPosAnalytics,
+    getInvoiceForReturn,
+    processReturnOrder
+} from './posController.js';
+import { getTenantSettings, updateTenantSettings } from './settingsController.js'; // ✅ استيراد متحكم الإعدادات
 
 const router = express.Router();
 
@@ -25,6 +32,13 @@ router.post('/shifts/close', closeShift);
 // مسارات الفواتير والتقارير
 router.post('/orders', createSaleOrder);
 router.get('/orders', getSalesOrders);
-router.get('/analytics', getPosAnalytics); // ✅ مسار التحليلات الجديد
+router.get('/analytics', getPosAnalytics);
+
+// مسارات إعدادات المنشأة وتخصيص الفاتورة
+router.get('/settings', getTenantSettings);
+router.patch('/settings', updateTenantSettings);
+
+router.get('/orders/invoice/:invoiceNumber', getInvoiceForReturn);
+router.post('/orders/return', processReturnOrder);
 
 export default router;

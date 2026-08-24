@@ -1,7 +1,7 @@
 // src/models/Order.js
 import mongoose from 'mongoose';
 
-const orderItemSchema = new mongoose.Schema({
+const OrderItemSchema = new mongoose.Schema({
     productId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Product',
@@ -10,11 +10,12 @@ const orderItemSchema = new mongoose.Schema({
     name: { type: String, required: true },
     unitPrice: { type: Number, required: true },
     costPrice: { type: Number, default: 0 },
-    quantity: { type: Number, required: true, min: 1 },
+    quantity: { type: Number, required: true },
+    returnedQuantity: { type: Number, default: 0 }, // ✅ الحقل الأساسي لتتبع المرتجعات
     totalPrice: { type: Number, required: true }
 });
 
-const orderSchema = new mongoose.Schema({
+const OrderSchema = new mongoose.Schema({
     tenantId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tenant',
@@ -24,39 +25,39 @@ const orderSchema = new mongoose.Schema({
     shiftId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Shift',
-        index: true
+        required: true
     },
     invoiceNumber: {
         type: String,
         required: true,
-        unique: true,
-        index: true
+        unique: true
     },
-    items: [orderItemSchema],
+    items: [OrderItemSchema],
     financials: {
         subtotal: { type: Number, required: true },
         taxAmount: { type: Number, required: true },
         discount: { type: Number, default: 0 },
         totalAmount: { type: Number, required: true },
-        paymentMethod: {
-            type: String,
-            enum: ['cash', 'card', 'split', 'credit'],
-            default: 'cash'
-        },
+        paymentMethod: { type: String, enum: ['cash', 'card'], default: 'cash' },
         paidCash: { type: Number, default: 0 },
         paidCard: { type: Number, default: 0 },
-        changeGiven: { type: Number, default: 0 } // الباقي للعميل
+        changeGiven: { type: Number, default: 0 }
     },
     customer: {
         name: { type: String, default: 'عميل نقدي' },
         phone: String,
-        vatNumber: String // للشركات والمؤسسات
+        vatNumber: String
     },
-    cashierName: {
+    cashierName: { type: String, default: 'كاشير عام' },
+    status: {
         type: String,
-        default: 'كاشير'
+        enum: ['completed', 'partially_returned', 'fully_returned'],
+        default: 'completed'
+    },
+    createdAt: {
+        type: Date,
+        default: Date.now
     }
 }, { timestamps: true });
 
-const Order = mongoose.model('Order', orderSchema);
-export default Order;
+export default mongoose.models.Order || mongoose.model('Order', OrderSchema);
