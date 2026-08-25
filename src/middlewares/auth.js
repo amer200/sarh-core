@@ -35,3 +35,9 @@ export const restrictTo = (...roles) => {
         next();
     };
 };
+export const requireSuperAdmin = (req, res, next) => {
+    if (!req.user || req.user.role !== 'SUPER_ADMIN') {
+        return res.status(403).json({ error: 'عذراً، هذه اللوحة مخصصة لإدارة المنصة فقط (Super Admin)' });
+    }
+    next();
+};

@@ -1,7 +1,7 @@
 import Tenant from '../../models/Tenant.js';
 import PaymentProof from '../../models/PaymentProof.js';
 
-// 1. جلب حالة اشتراك المنشأة الحالية
+// 1. جلب حالة الاشتراك مع احتساب فترة السماح 24 ساعة
 export const getSubscriptionStatus = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -14,16 +14,45 @@ export const getSubscriptionStatus = async(req, res) => {
         const sub = tenant.subscription || {};
         const now = new Date();
         let status = sub.status || 'trial';
+        let isBlocked = false;
+        let graceHoursLeft = 0;
 
-        // فحص انتهاء الفترة التجريبية أو الاشتراك
-        if (status === 'trial' && sub.trialEndsAt && now > new Date(sub.trialEndsAt)) {
-            status = 'expired';
-            tenant.subscription.status = 'expired';
-            await tenant.save();
-        } else if (status === 'active' && sub.expiresAt && now > new Date(sub.expiresAt)) {
-            status = 'expired';
-            tenant.subscription.status = 'expired';
-            await tenant.save();
+        // أ. في حالة انتظار المراجعة (تم رفع إشعار تحويل)
+        if (status === 'pending_approval') {
+            const graceEnd = sub.graceEndsAt ? new Date(sub.graceEndsAt) : null;
+            if (graceEnd && now <= graceEnd) {
+                // لا يزال داخل فترة الـ 24 ساعة -> يفتح الكاشير بشكل طبيعي
+                isBlocked = false;
+                graceHoursLeft = Math.max(0, Math.ceil((graceEnd.getTime() - now.getTime()) / (1000 * 60 * 60)));
+            } else {
+                // انقضت الـ 24 ساعة ولم يعتمد الأدمن -> يُقفل الحساب
+                status = 'expired';
+                isBlocked = true;
+                tenant.subscription.status = 'expired';
+                await tenant.save();
+            }
+        }
+        // ب. في حالة الفترة التجريبية
+        else if (status === 'trial') {
+            if (sub.trialEndsAt && now > new Date(sub.trialEndsAt)) {
+                status = 'expired';
+                isBlocked = true;
+                tenant.subscription.status = 'expired';
+                await tenant.save();
+            }
+        }
+        // ج. في حالة الاشتراك النشط
+        else if (status === 'active') {
+            if (sub.expiresAt && now > new Date(sub.expiresAt)) {
+                status = 'expired';
+                isBlocked = true;
+                tenant.subscription.status = 'expired';
+                await tenant.save();
+            }
+        }
+        // د. منتهي الصلاحية
+        else if (status === 'expired') {
+            isBlocked = true;
         }
 
         const latestProof = await PaymentProof.findOne({ tenantId: tenant._id }).sort({ createdAt: -1 });
@@ -31,8 +60,10 @@ export const getSubscriptionStatus = async(req, res) => {
         res.status(200).json({
             status: 'success',
             data: {
-                subscription: tenant.subscription || { status: 'trial' },
-                isBlocked: status === 'expired',
+                subscription: tenant.subscription,
+                isBlocked,
+                status,
+                graceHoursLeft,
                 latestProof: latestProof || null
             }
         });
@@ -41,7 +72,7 @@ export const getSubscriptionStatus = async(req, res) => {
     }
 };
 
-// 2. إرسال إثبات التحويل من العميل
+// 2. إرسال إثبات التحويل وتفعيل مهلة الـ 24 ساعة فوراً
 export const submitPaymentProof = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -60,14 +91,17 @@ export const submitPaymentProof = async(req, res) => {
             notes: notes || ''
         });
 
-        // تحديث حالة المنشأة لانتظار المراجعة
+        // منح المنشأة 24 ساعة سماح للعمل فوراً
+        const graceEndsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
         await Tenant.findByIdAndUpdate(tenantId, {
-            'subscription.status': 'pending_approval'
+            'subscription.status': 'pending_approval',
+            'subscription.graceEndsAt': graceEndsAt
         });
 
         res.status(201).json({
             status: 'success',
-            message: 'تم إرسال إشعار التحويل بنجاح، سيتم تفعيل حسابك خلال 24 ساعة',
+            message: 'تم استلام الإشعار وتفعيل حسابك مؤقتاً لمدة 24 ساعة لحين مراجعة الإدارة',
             data: proof
         });
     } catch (error) {
@@ -102,19 +136,20 @@ export const approvePaymentProof = async(req, res) => {
         proof.reviewedAt = new Date();
         await proof.save();
 
-        // تمديد اشتراك المنشأة من تاريخ اليوم
+        // تمديد الاشتراك من تاريخ اليوم
         const expiresAt = new Date();
         expiresAt.setMonth(expiresAt.getMonth() + Number(durationMonths));
 
         await Tenant.findByIdAndUpdate(proof.tenantId, {
             'subscription.status': 'active',
             'subscription.expiresAt': expiresAt,
-            'subscription.plan': Number(durationMonths) >= 12 ? 'yearly' : 'monthly'
+            'subscription.plan': Number(durationMonths) >= 12 ? 'yearly' : 'monthly',
+            $unset: { 'subscription.graceEndsAt': 1 }
         });
 
         res.status(200).json({
             status: 'success',
-            message: `تم تفعيل حساب المنشأة بنجاح حتى ${expiresAt.toLocaleDateString('ar-EG')}`
+            message: `تم تفعيل اشتراك المنشأة بنجاح حتى ${expiresAt.toLocaleDateString('ar-EG')}`
         });
     } catch (error) {
         res.status(500).json({ error: 'فشل اعتماد الاشتراك', details: error.message });

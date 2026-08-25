@@ -10,6 +10,7 @@ import billingRoutes from './modules/billing/billingRoutes.js';
 import appModuleRoutes from './modules/app_module/appModuleRoutes.js';
 import posRoutes from './modules/pos/posRoutes.js';
 import subscriptionRoutes from './modules/subscription/subscriptionRoutes.js';
+import adminRoutes from './modules/admin/adminRoutes.js';
 dotenv.config();
 
 const app = express();
@@ -35,7 +36,7 @@ app.use('/api/v1/billing', billingRoutes);
 app.use('/api/v1/modules', appModuleRoutes);
 app.use('/api/v1/pos', posRoutes);
 app.use('/api/v1/subscriptions', subscriptionRoutes);
-
+app.use('/api/v1/admin', adminRoutes);
 // معالجة الروابط غير الموجودة
 app.use((req, res) => {
     res.status(404).json({ error: `المسار المطلوب غير موجود: ${req.originalUrl}` });
