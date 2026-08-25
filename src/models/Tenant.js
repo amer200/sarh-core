@@ -15,7 +15,26 @@ const tenantSchema = new mongoose.Schema({
         lastPaymentDate: { type: Date }
     },
     affiliateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Affiliate', default: null },
-    dbUri: { type: String } // مسار الاتصال المعزول
+    dbUri: { type: String }, // مسار الاتصال المعزول
+    subscription: {
+        status: {
+            type: String,
+            enum: ['trial', 'active', 'pending_approval', 'expired'],
+            default: 'trial'
+        },
+        trialEndsAt: {
+            type: Date,
+            default: () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 أيام من تاريخ التسجيل
+        },
+        expiresAt: {
+            type: Date
+        },
+        plan: {
+            type: String,
+            enum: ['monthly', 'yearly', 'trial'],
+            default: 'trial'
+        }
+    }
 }, { timestamps: true });
 
 export default mongoose.model('Tenant', tenantSchema);
