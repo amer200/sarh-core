@@ -1,39 +1,37 @@
 import mongoose from 'mongoose';
 
-const PaymentProofSchema = new mongoose.Schema({
+const paymentProofSchema = new mongoose.Schema({
     tenantId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tenant',
-        required: true
+        required: true,
+        index: true
     },
-    senderPhoneOrName: {
+    // التطبيق المستهدف بالدفع
+    appModule: {
         type: String,
-        required: true
+        enum: ['pos', 'retail', 'fleet'],
+        required: true,
+        default: 'pos'
     },
-    amount: {
-        type: Number,
-        required: true
-    },
+    senderPhoneOrName: { type: String, required: true },
+    amount: { type: Number, required: true },
     paymentMethod: {
         type: String,
         enum: ['instapay', 'vodafone_cash', 'bank_transfer'],
-        required: true
+        default: 'instapay'
     },
-    screenshotUrl: {
-        type: String, // رابط الصورة أو Base64
-        required: true
-    },
-    notes: {
-        type: String
-    },
+    screenshotUrl: { type: String, required: true },
+    notes: { type: String, default: '' },
     status: {
         type: String,
         enum: ['pending', 'approved', 'rejected'],
         default: 'pending'
     },
-    reviewedAt: {
-        type: Date
-    }
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    reviewedAt: { type: Date }
 }, { timestamps: true });
 
-export default mongoose.models.PaymentProof || mongoose.model('PaymentProof', PaymentProofSchema);
+paymentProofSchema.index({ tenantId: 1, appModule: 1, status: 1 });
+
+export default mongoose.model('PaymentProof', paymentProofSchema);

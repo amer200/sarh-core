@@ -1,22 +1,23 @@
 import express from 'express';
 import {
     getSubscriptionStatus,
+    startAppTrial,
     submitPaymentProof,
     getAdminPendingProofs,
     approvePaymentProof
 } from './subscriptionController.js';
-
-// استيراد الـ Middleware القديم كما هو معرف عندك:
 import { protect } from '../../middlewares/auth.js';
 
 const router = express.Router();
 
-// مسارات العميل
-router.get('/status', protect, getSubscriptionStatus);
-router.post('/proof', protect, submitPaymentProof);
+router.use(protect);
 
-// مسارات الأدمن
-router.get('/admin/pending', protect, getAdminPendingProofs);
-router.post('/admin/approve', protect, approvePaymentProof);
+router.get('/status', getSubscriptionStatus);
+router.post('/start-trial', startAppTrial);
+router.post('/proof', submitPaymentProof);
+
+// مسارات إدارة التحويلات للسوبر أدمن
+router.get('/admin/pending', getAdminPendingProofs);
+router.post('/admin/approve', approvePaymentProof);
 
 export default router;

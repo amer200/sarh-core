@@ -35,3 +35,60 @@ export const login = async(req, res) => {
         }
     });
 };
+export const register = async(req, res) => {
+    try {
+        const { name, email, password, phone, tenantName, subdomain, activityType = 'pos', referralCode } = req.body;
+
+        // فحص النطاق
+        const existingTenant = await Tenant.findOne({ subdomain });
+        if (existingTenant) {
+            return res.status(400).json({ error: 'اسم النطاق الفرعي محجوز مسبقاً، اختر اسماً آخر' });
+        }
+
+        const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+
+        // تجهيز الاشتراكات المستقلة
+        const initialSubscriptions = {
+            pos: { status: 'inactive', plan: 'none' },
+            retail: { status: 'inactive', plan: 'none' },
+            fleet: { status: 'inactive', plan: 'none' }
+        };
+
+        // تفعيل التجربة المجانية للتطبيق المختار فقط
+        const targetApp = activityType === 'retail' ? 'retail' : 'pos';
+        initialSubscriptions[targetApp] = {
+            status: 'trial',
+            plan: 'trial',
+            trialEndsAt
+        };
+
+        const tenant = await Tenant.create({
+            name: tenantName || name,
+            subdomain,
+            phone: phone || '',
+            email: email || '',
+            subscriptions: initialSubscriptions
+        });
+
+        const user = await User.create({
+            name,
+            email,
+            password,
+            role: 'ADMIN',
+            tenantId: tenant._id,
+            phone: phone || '',
+            referredBy: referralCode || undefined
+        });
+
+        const token = generateToken(user._id, tenant._id, user.role);
+
+        res.status(201).json({
+            status: 'success',
+            message: 'تم تسجيل المنشأة وتفعيل أسبوع التجربة للتطبيق المختار بنجاح',
+            token,
+            data: { user, tenant }
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل إنشاء الحساب', details: error.message });
+    }
+};

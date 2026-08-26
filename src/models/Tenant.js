@@ -1,40 +1,53 @@
-// models/Tenant.js
 import mongoose from 'mongoose';
 
-const tenantSchema = new mongoose.Schema({
-    name: { type: String, required: true },
-    subdomain: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    ownerEmail: { type: String, required: true, unique: true },
-    phone: { type: String, required: true },
-    country: { type: String, enum: ['SA', 'EG', 'AE', 'OTHER'], default: 'SA' },
-    activeModules: [{ type: String }], // e.g., ['shipping', 'pos', 'playstation']
-    subscription: {
-        status: { type: String, enum: ['trial', 'active', 'suspended', 'cancelled'], default: 'trial' },
-        planId: { type: mongoose.Schema.Types.ObjectId, ref: 'Plan' },
-        expiresAt: { type: Date },
-        lastPaymentDate: { type: Date }
+// هيكل اشتراك كل تطبيق بشكل منفصل
+const appSubscriptionSchema = new mongoose.Schema({
+    status: {
+        type: String,
+        enum: ['inactive', 'trial', 'active', 'pending_approval', 'expired'],
+        default: 'inactive'
     },
-    affiliateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Affiliate', default: null },
-    dbUri: { type: String }, // مسار الاتصال المعزول
-    subscription: {
-        status: {
-            type: String,
-            enum: ['trial', 'active', 'pending_approval', 'expired'],
-            default: 'trial'
+    plan: {
+        type: String,
+        enum: ['none', 'trial', 'monthly', 'yearly'],
+        default: 'none'
+    },
+    trialEndsAt: { type: Date },
+    expiresAt: { type: Date },
+    graceEndsAt: { type: Date }
+}, { _id: false });
+
+const tenantSchema = new mongoose.Schema({
+    name: { type: String, required: true, trim: true },
+    subdomain: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    phone: { type: String, default: '' },
+    email: { type: String, default: '' },
+    country: { type: String, default: 'EG' },
+    currency: { type: String, default: 'ج.م' },
+    taxRate: { type: Number, default: 14 },
+    vatNumber: { type: String, default: '' },
+    commercialRegister: { type: String, default: '' },
+    address: { type: String, default: '' },
+    instapayAddress: { type: String, default: '' },
+    receiptFooter: { type: String, default: 'شكراً لزيارتكم' },
+
+    // اشتراكات التطبيقات المنفصلة
+    subscriptions: {
+        pos: {
+            type: appSubscriptionSchema,
+            default: () => ({ status: 'inactive', plan: 'none' })
         },
-        trialEndsAt: {
-            type: Date,
-            default: () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 أيام من تاريخ التسجيل
+        retail: {
+            type: appSubscriptionSchema,
+            default: () => ({ status: 'inactive', plan: 'none' })
         },
-        expiresAt: {
-            type: Date
-        },
-        plan: {
-            type: String,
-            enum: ['monthly', 'yearly', 'trial'],
-            default: 'trial'
+        fleet: {
+            type: appSubscriptionSchema,
+            default: () => ({ status: 'inactive', plan: 'none' })
         }
-    }
+    },
+
+    isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 
 export default mongoose.model('Tenant', tenantSchema);
