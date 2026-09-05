@@ -7,14 +7,14 @@ import { getTenantConnection } from '../../tenant_db/connectionManager.js';
 export const registerTenant = async(req, res) => {
     try {
         const {
-            companyName,
+            tenantName,
             subdomain,
-            ownerName,
+            name,
             email,
             password,
             phone,
             country,
-            selectedModule,
+            activityType,
             referralCode
         } = req.body;
 
@@ -41,22 +41,29 @@ export const registerTenant = async(req, res) => {
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + trialDays);
 
+        // تحديد التطبيق المختار (الافتراضي pos إن لم يُحدد)
+        const targetModule = activityType && ['pos', 'retail', 'fleet'].includes(activityType) ?
+            activityType :
+            'pos';
+
         const newTenant = await Tenant.create({
-            name: companyName,
+            name: tenantName || name,
             subdomain: cleanSubdomain,
-            ownerEmail: email.toLowerCase().trim(),
+            email: email.toLowerCase().trim(),
             phone,
-            country: country || 'SA',
-            activeModules: [selectedModule || 'shipping'],
-            subscription: {
-                status: 'trial',
-                expiresAt
-            },
-            affiliateId: matchedAffiliate ? matchedAffiliate._id : null
+            country: country || 'EG',
+            subscriptions: {
+                [targetModule]: {
+                    status: 'trial',
+                    plan: 'trial',
+                    trialEndsAt: expiresAt,
+                    expiresAt: expiresAt
+                }
+            }
         });
 
         await User.create({
-            name: ownerName,
+            name: name,
             email: email.toLowerCase().trim(),
             password,
             role: 'TENANT_OWNER',
@@ -73,12 +80,14 @@ export const registerTenant = async(req, res) => {
                 tenantId: newTenant._id,
                 subdomain: newTenant.subdomain,
                 workspaceUrl: `https://${newTenant.subdomain}.sarh.cloud`,
-                expiresAt: newTenant.subscription.expiresAt,
+                activeModule: targetModule,
+                expiresAt: expiresAt, // ✅ استخدام المتغير مباشرة لتفادي خطأ undefined
                 referredBy: matchedAffiliate ? matchedAffiliate.fullName : null
             }
         });
 
     } catch (error) {
+        console.log(error);
         res.status(500).json({ error: 'فشل في إتمام عملية التسجيل، يرجى المحاولة لاحقاً', details: error.message });
     }
 };

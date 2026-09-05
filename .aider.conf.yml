@@ -1,0 +1,5 @@
+model: ollama_chat/qwen2.5-coder:32b
+map-tokens: 2048
+set-env:
+  OLLAMA_API_BASE: http://100.126.242.124:11434
+  LITELLM_REQUEST_TIMEOUT: "3600"

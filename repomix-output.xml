@@ -1,0 +1,993 @@
+This file is a merged representation of the entire codebase, combined into a single document by Repomix.
+The content has been processed where content has been compressed (code blocks are separated by ⋮---- delimiter).
+
+<file_summary>
+This section contains a summary of this file.
+
+<purpose>
+This file contains a packed representation of the entire repository's contents.
+It is designed to be easily consumable by AI systems for analysis, code review,
+or other automated processes.
+</purpose>
+
+<file_format>
+The content is organized as follows:
+1. This summary section
+2. Repository information
+3. Directory structure
+4. Repository files (if enabled)
+5. Multiple file entries, each consisting of:
+  - File path as an attribute
+  - Full contents of the file
+</file_format>
+
+<usage_guidelines>
+- This file should be treated as read-only. Any changes should be made to the
+  original repository files, not this packed version.
+- When processing this file, use the file path to distinguish
+  between different files in the repository.
+- Be aware that this file may contain sensitive information. Handle it with
+  the same level of security as you would the original repository.
+</usage_guidelines>
+
+<notes>
+- Some files may have been excluded based on .gitignore rules and Repomix's configuration
+- Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
+- Files matching patterns in .gitignore are excluded
+- Files matching default ignore patterns are excluded
+- Content has been compressed - code blocks are separated by ⋮---- delimiter
+- Files are sorted by Git change count (files with more changes are at the bottom)
+</notes>
+
+</file_summary>
+
+<directory_structure>
+nginx/
+  sarh.conf
+src/
+  middlewares/
+    auth.js
+    tenantIsolation.js
+    tenantResolver.js
+  models/
+    Affiliate.js
+    AppModule.js
+    Invoice.js
+    Order.js
+    PaymentProof.js
+    Product.js
+    Shift.js
+    Tenant.js
+    User.js
+  modules/
+    admin/
+      adminController.js
+      adminRoutes.js
+    affiliate/
+      affiliateController.js
+      affiliateRoutes.js
+    app_module/
+      appModuleController.js
+      appModuleRoutes.js
+    auth/
+      authController.js
+      authRoutes.js
+    billing/
+      billingController.js
+      billingRoutes.js
+    pos/
+      posController.js
+      posRoutes.js
+      productController.js
+      settingsController.js
+      shiftController.js
+    retail/
+      models/
+        RetailBranch.js
+        RetailProduct.js
+        RetailSale.js
+        RetailTransfer.js
+      retailController.js
+      retailRoutes.js
+    subscription/
+      subscriptionController.js
+      subscriptionRoutes.js
+    tenant/
+      tenantController.js
+      tenantRoutes.js
+  seeders/
+    adminSeeder.js
+    moduleSeeder.js
+    resetAdminPassword.js
+  tenant_db/
+    connectionManager.js
+  utils/
+    zatcaTlv.js
+  app.js
+  server.js
+.clineignore
+.gitignore
+package.json
+README.md
+</directory_structure>
+
+<files>
+This section contains the contents of the repository's files.
+
+<file path="nginx/sarh.conf">
+# nginx/sarh.conf
+
+# توجيه الدومين الرئيسي (Landing Page & Central API)
+server {
+    listen 80;
+    server_name sarh.cloud www.sarh.cloud api.sarh.cloud;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_cache_bypass $http_upgrade;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000; # منفذ Next.js Frontend
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+
+# توجيه النطاقات الفرعية التلقائية لكافة المستأجرين (Wildcard Subdomains)
+server {
+    listen 80;
+    server_name ~^(?<subdomain>.+)\.sarh\.cloud$;
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Subdomain $subdomain;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Subdomain $subdomain;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+}
+</file>
+
+<file path="src/middlewares/tenantIsolation.js">
+// src/middlewares/tenantIsolation.js
+⋮----
+export const resolveTenant = async(req, res, next) =>
+</file>
+
+<file path="src/middlewares/tenantResolver.js">
+// src/middlewares/tenantResolver.js
+⋮----
+export const resolveTenant = async(req, res, next) =>
+⋮----
+const hostname = host.split(':')[0]; // إزالة المنفذ مثل :5000
+⋮----
+// إذا كان الطلب على السيرفر المركزي أو محلياً (Localhost / IP / Central APIs)
+⋮----
+// تجاهل محاولة جلب منشأة إذا كنا في الـ Core API
+</file>
+
+<file path="src/models/Affiliate.js">
+// models/Affiliate.js
+⋮----
+commissionRate: { type: Number, default: 0.25 }, // 25% نسبة دائمة
+</file>
+
+<file path="src/models/AppModule.js">
+// src/models/AppModule.js
+⋮----
+unique: true, // مثل: 'shipping', 'pos', 'playstation', 'pharmacy', 'hotel'
+⋮----
+required: true // مثل: "إدارة الشحن والعمليات اللوجستية"
+⋮----
+default: 'Store' // اسم أيقونة Lucide للواجهة
+⋮----
+default: 0.25 // 25% عمولة افتراضية مع إمكانية تخصيصها لكل نظام
+</file>
+
+<file path="src/models/Invoice.js">
+// src/models/Invoice.js
+</file>
+
+<file path="src/models/Product.js">
+// src/models/Product.js
+⋮----
+default: 0 // سعر التكلفة لحساب هامش الربح
+⋮----
+default: 0.15 // ضريبة القيمة المضافة 15% افتراضياً
+⋮----
+default: 5 // حد إعادة الطلب للتنبيه بنواقص المخزن
+⋮----
+default: 'piece' // piece, kg, box...
+⋮----
+// مركب للبحث السريع داخل المنشأة الواحدة
+</file>
+
+<file path="src/models/Shift.js">
+// src/models/Shift.js
+⋮----
+default: 0 // رصيد بداية الدرج
+⋮----
+default: 0 // شبكة / مدى / فيزا
+⋮----
+default: 0 // افتتاح الدرج + مبيعات الكاش - المصروفات
+⋮----
+default: 0 // المبلغ الفعلي الذي تم جَرْده عند القفل
+⋮----
+default: 0 // الفائض أو العجز
+</file>
+
+<file path="src/models/User.js">
+// src/models/User.js
+</file>
+
+<file path="src/modules/admin/adminController.js">
+// 1. إحصائيات المنصة الكلية (KPIs)
+export const getPlatformStats = async(req, res) =>
+⋮----
+// إجمالي الإيرادات المعتمدة
+⋮----
+// إجمالي المسوقين
+⋮----
+// 2. جلب قائمة كل المنشآت مع فلترة وبحث
+export const getAllTenants = async(req, res) =>
+⋮----
+// 3. إجراء إداري على منشأة (تمديد تجربة / تجميد / تفعيل يدوي)
+export const updateTenantSubscription = async(req, res) =>
+⋮----
+// 4. جلب كافة المسوقين ونشاطهم
+export const getAllAffiliates = async(req, res) =>
+</file>
+
+<file path="src/modules/admin/adminRoutes.js">
+// حماية كل المسارات بـ JWT + Super Admin Role
+</file>
+
+<file path="src/modules/app_module/appModuleController.js">
+// src/modules/app_module/appModuleController.js
+⋮----
+// 1. عرض جميع الأنظمة المتاحة للموقع وصفحة التسجيل (Public API)
+export const getActiveModules = async(req, res) =>
+⋮----
+// 2. إضافة نظام جديد للمنصة فورياً (Super Admin / Seeder)
+export const createModule = async(req, res) =>
+</file>
+
+<file path="src/modules/app_module/appModuleRoutes.js">
+// src/modules/app_module/appModuleRoutes.js
+⋮----
+import { protect, restrictTo } from '../../middlewares/auth.js'; // <-- استيراد حماية المصادقة والأدوار
+⋮----
+// متاح للجميع لتصفح الأنظمة والأسعار
+⋮----
+// متاح فقط لمدير المنصة بصلاحية SUPER_ADMIN
+</file>
+
+<file path="src/modules/auth/authRoutes.js">
+// src/modules/auth/authRoutes.js
+</file>
+
+<file path="src/modules/billing/billingController.js">
+// src/modules/billing/billingController.js
+⋮----
+// 1. إنشاء رابط / جلسة دفع (Checkout Session)
+export const createCheckoutSession = async(req, res) =>
+⋮----
+// 2. معالجة الـ Webhook وتأكيد الدفع وتحديث الاشتراك والمحفظة
+export const handlePaymentSuccessWebhook = async(req, res) =>
+⋮----
+// تحديث حالة الفاتورة
+⋮----
+// تمديد اشتراك المنشأة
+⋮----
+// احتساب وإيداع عمولة المسوق الفورية
+</file>
+
+<file path="src/modules/billing/billingRoutes.js">
+// src/modules/billing/billingRoutes.js
+</file>
+
+<file path="src/modules/pos/productController.js">
+// src/modules/pos/productController.js
+⋮----
+// إضافة منتج جديد للمخزن
+export const createProduct = async(req, res) =>
+⋮----
+// جلب المنتجات ونواقص المخزن والبحث بالباركود
+export const getProducts = async(req, res) =>
+⋮----
+// تعديل كمية المخزون (تسويه مخزنية / إضافة شحنة)
+export const updateStock = async(req, res) =>
+</file>
+
+<file path="src/modules/pos/settingsController.js">
+// src/modules/pos/settingsController.js
+⋮----
+// جلب إعدادات المنشأة الحالية
+export const getTenantSettings = async(req, res) =>
+⋮----
+// تحديث إعدادات المنشأة وبيانات الفاتورة
+export const updateTenantSettings = async(req, res) =>
+⋮----
+// التحقق من صحة الرقم الضريبي السعودي إذا تم إدخاله (15 رقماً ويبدأ وينتهي بـ 3)
+</file>
+
+<file path="src/modules/retail/models/RetailBranch.js">
+
+</file>
+
+<file path="src/modules/retail/models/RetailProduct.js">
+// رصيد المتغير في الفرع
+⋮----
+// تفاصيل كل مقاس ولون (Variant)
+⋮----
+// مصفوفة المقاسات والألوان مع الباركود والـ SKU
+</file>
+
+<file path="src/modules/retail/models/RetailSale.js">
+
+</file>
+
+<file path="src/modules/retail/models/RetailTransfer.js">
+
+</file>
+
+<file path="src/modules/retail/retailController.js">
+// ----------------------------------------------------
+// 1. إدارة فروع التجزئة (Retail Branches)
+// ----------------------------------------------------
+⋮----
+export const getBranches = async(req, res) =>
+⋮----
+// إنشاء فرع رئيسي تلقائياً إذا لم يكن هناك فروع
+⋮----
+export const createBranch = async(req, res) =>
+⋮----
+// ----------------------------------------------------
+// 2. محرك منتجات الملابس وتوليد مصفوفة المقاسات والألوان
+// ----------------------------------------------------
+⋮----
+export const createMatrixProduct = async(req, res) =>
+⋮----
+// تعيين الفرع الافتراضي للمخزون الأولي
+⋮----
+// توليد SKU تلقائي: مثال (ZRA-582910-BLK-XL)
+⋮----
+// توليد باركود فريد متوافق مع الماسحات الضوئية
+⋮----
+// جلب كافة منتجات التجزئة مع فلاتر البحث والفرع
+export const getRetailProducts = async(req, res) =>
+⋮----
+// ----------------------------------------------------
+// 3. مناقلات المخزون بين الفروع (Stock Transfers)
+// ----------------------------------------------------
+⋮----
+export const getTransfers = async(req, res) =>
+⋮----
+export const dispatchTransfer = async(req, res) =>
+⋮----
+// خصم الكميات من فرع المصدر
+⋮----
+export const receiveTransfer = async(req, res) =>
+⋮----
+// إضافة الكميات لرصيد الفرع المستلم
+⋮----
+// 4. إتمام عملية بيع ملابس وتجزئة وخصم المخزون من الفرع
+export const checkoutRetailSale = async(req, res) =>
+⋮----
+// توليد رقم فاتورة التجزئة
+⋮----
+// فحص المخزون وخصم الكمية من المقاس واللون المختار في هذا الفرع
+⋮----
+// خصم الكمية من المخزون
+⋮----
+// 5. جلب تقارير وسجل مبيعات التجزئة
+export const getRetailSalesHistory = async(req, res) =>
+</file>
+
+<file path="src/modules/retail/retailRoutes.js">
+// 1. الفروع
+⋮----
+// 2. مصفوفة الملابس والأصناف
+⋮----
+// 3. مناقلات الفروع
+⋮----
+// 4. مبيعات كاشير التجزئة والملابس
+</file>
+
+<file path="src/seeders/adminSeeder.js">
+// src/seeders/adminSeeder.js (الملف المعدل)
+⋮----
+const createSuperAdmin = async() =>
+⋮----
+// ✅ تم تغيير fullName إلى name هنا:
+⋮----
+name: 'مدير منصة صرح العام', // <-- هذا هو التعديل
+</file>
+
+<file path="src/seeders/resetAdminPassword.js">
+// src/seeders/resetAdminPassword.js
+⋮----
+const resetPassword = async() =>
+⋮----
+// تشفير مباشر وتحديث الوثيقة بدون تشغيل pre-save hooks
+</file>
+
+<file path="src/tenant_db/connectionManager.js">
+// src/tenant_db/connectionManager.js
+⋮----
+export const getTenantConnection = async(subdomain) =>
+</file>
+
+<file path="src/utils/zatcaTlv.js">
+// src/utils/zatcaTlv.js
+⋮----
+/**
+ * دالة مساعدة لتحويل قيمة الحقل إلى صيغة Tag-Length-Value بتنسيق بايت (Buffer)
+ * Tag: رقم الحقل (1 بايت)
+ * Length: طول القيمة بعد تشفير UTF-8 (1 بايت)
+ * Value: نص القيمة (UTF-8 Bytes)
+ */
+const toTLV = (tag, value) =>
+⋮----
+/**
+ * توليد الـ Base64 TLV String المتوافق تماماً مع قارئ ZATCA
+ */
+export const generateZatcaTlvBase64 = ({
+    sellerName,
+    vatNumber,
+    invoiceTimestamp,
+    totalAmount,
+    taxAmount
+}) =>
+</file>
+
+<file path="src/server.js">
+// src/server.js
+</file>
+
+<file path=".clineignore">
+node_modules/
+.git/
+.next/
+dist/
+build/
+package-lock.json
+*.log
+.env
+</file>
+
+<file path=".gitignore">
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# Diagnostic reports (https://nodejs.org/api/report.html)
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Runtime data
+pids
+*.pid
+*.seed
+*.pid.lock
+
+# Directory for instrumented libs generated by jscoverage/JSCover
+lib-cov
+
+# Coverage directory used by tools like istanbul
+coverage
+*.lcov
+
+# nyc test coverage
+.nyc_output
+
+# Grunt intermediate storage (https://gruntjs.com/creating-plugins#storing-task-files)
+.grunt
+
+# Bower dependency directory (https://bower.io/)
+bower_components
+
+# node-waf configuration
+.lock-wscript
+
+# Compiled binary addons (https://nodejs.org/api/addons.html)
+build/Release
+
+# Dependency directories
+node_modules/
+jspm_packages/
+
+# Snowpack dependency directory (https://snowpack.dev/)
+web_modules/
+
+# TypeScript cache
+*.tsbuildinfo
+
+# Optional npm cache directory
+.npm
+
+# Optional eslint cache
+.eslintcache
+
+# Optional stylelint cache
+.stylelintcache
+
+# Optional REPL history
+.node_repl_history
+
+# Output of 'npm pack'
+*.tgz
+
+# Yarn Integrity file
+.yarn-integrity
+
+# dotenv environment variable files
+.env
+.env.*
+!.env.example
+
+# parcel-bundler cache (https://parceljs.org/)
+.cache
+.parcel-cache
+
+# Next.js build output
+.next
+out
+
+# Nuxt.js build / generate output
+.nuxt
+dist
+.output
+
+# Gatsby files
+.cache/
+# Comment in the public line in if your project uses Gatsby and not Next.js
+# https://nextjs.org/blog/next-9-1#public-directory-support
+# public
+
+# vuepress build output
+.vuepress/dist
+
+# vuepress v2.x temp directory
+.temp
+
+# Sveltekit cache directory
+.svelte-kit/
+
+# vitepress build output
+**/.vitepress/dist
+
+# vitepress cache directory
+**/.vitepress/cache
+
+# Docusaurus cache and generated files
+.docusaurus
+
+# Serverless directories
+.serverless/
+
+# FuseBox cache
+.fusebox/
+
+# DynamoDB Local files
+.dynamodb/
+
+# Firebase cache directory
+.firebase/
+
+# TernJS port file
+.tern-port
+
+# Stores VSCode versions used for testing VSCode extensions
+.vscode-test
+
+# pnpm
+.pnpm-store
+
+# yarn v3
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+
+# Vite files
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+.vite/
+.aider*
+.env
+.env
+.env
+.env
+.env
+.env
+.env
+</file>
+
+<file path="package.json">
+{
+    "name": "sarh-core",
+    "version": "1.0.0",
+    "description": "",
+    "main": "index.js",
+    "scripts": {
+        "start": "node src/server.js",
+        "dev": "nodemon src/server.js"
+    },
+    "author": "",
+    "license": "ISC",
+    "dependencies": {
+        "bcryptjs": "^3.0.3",
+        "cors": "^2.8.6",
+        "dotenv": "^17.4.2",
+        "express": "^5.2.1",
+        "jsonwebtoken": "^9.0.3",
+        "mongoose": "^9.9.3"
+    }
+}
+</file>
+
+<file path="README.md">
+# 🏛️ منصة صَرْح السحابية | SARH Cloud Core Engine
+
+منصة مركزية سحابية متكاملة لتقديم البرمجيات كخدمة (**Multi-Tenant Cloud SaaS Marketplace**) موجهة لإدارة وتشغيل الأنشطة التجارية في السوقين السعودي والمصري.
+
+---
+
+## 📌 نبذة عن المشروع ونموذج العمل (Business Model)
+
+* **الأنظمة السحابية المدارة:** إدارة الشحن والعمليات اللوجستية، نقاط البيع السحابية (Cloud POS)، وإدارة صالات الألعاب والكافيهات.
+* **الاعتماد السحابي الكامل:** أنظمة تعمل 100% سحابياً من المتصفح دون الحاجة لأي برمجيات مكتبية محلية (Desktop)، لضمان حماية الشفرة المصدرية وتحديث الأنظمة لحظياً.
+* **محرك التسويق والنمو (Recurring Lifetime Affiliate):** نظام عمولات شهرية متكررة دائمة بنسبة **25%** لكل مسوق عن كل عملية تجديد، مما يحفز المسوق على تقديم الدعم الفني المستمر والحفاظ على بقاء العملاء.
+
+---
+
+## 🏗️ المعمارية التقنية (Multi-Tenant Architecture)
+
+يعتمد النظام على الفصل الكامل والآمن للبيانات عبر قواعد بيانات ديناميكية مستقلة:
+
+```text
+[ المستخدم / العميل / المسوق ]
+              │
+              ▼
+   [ Nginx / Reverse Proxy ]
+              │
+              ├── sarh.cloud (المنصة المركزية & الـ Landing Page)
+              │       │
+              │       ▼
+              │   [ SARH Central Core ] ───► MongoDB: sarh_central
+              │   (Auth, Tenants, Affiliates)
+              │
+              └── {subdomain}.sarh.cloud (مساحة عمل العميل المعزولة)
+                      │
+                      ▼
+                  [ Tenant Resolver Middleware ]
+                      │
+                      ▼
+                  [ Dynamic Connection Manager ] ───► MongoDB: sarh_tenant_{subdomain}
+                  (Shipments, POS, Cafe, Invoices)
+
+```
+
+* **قاعدة البيانات المركزية (`sarh_central`):** إدارة الحسابات، النطاقات المحجوزة، الاشتراكات، وسجلات المسوقين والعمولات.
+* **قواعد بيانات المستأجرين (`sarh_tenant_[subdomain]`):** لكل عميل قاعدة بيانات مستقلة تماماً تُنشأ ويتم الاتصال بها ديناميكياً عند الطلب عبر مدير الاتصالات (`Connection Pooling Cache`).
+
+---
+
+## 📂 هيكل المجلدات المنفذ (Directory Structure)
+
+```text
+sarh-core/
+├── package.json
+├── README.md
+└── src/
+    ├── server.js
+    ├── app.js
+    ├── middlewares/
+    │   ├── auth.js              # التحقق من الصلاحيات والـ JWT
+    │   └── tenantResolver.js    # كشف الـ Subdomain وربط المنشأة تلقائياً
+    ├── models/
+    │   ├── Affiliate.js         # بيانات المسوقين ومحافظ العمولات
+    │   ├── Tenant.js            # سجل المنشآت والنطاقات والاشتراكات
+    │   └── User.js              # المستخدمين والأدوار المركزية
+    ├── modules/
+    │   ├── affiliate/           # مسارات ومتحكمات المسوقين ولوحة الإحصائيات
+    │   ├── auth/                # تسجيل الدخول وتوليد التوكن
+    │   └── tenant/              # تسجيل المنشآت وحجز الـ Subdomain
+    └── tenant_db/
+        └── connectionManager.js # مدير اتصالات قواعد البيانات المتعددة
+
+```
+
+---
+
+## 🔌 واجهات الـ API المعتمدة (Core Endpoints)
+
+| الفئة | المسار (Endpoint) | الطريقة | الصلاحية / الهيدر | الوصف |
+| --- | --- | --- | --- | --- |
+| **النظام** | `/health` | `GET` | عام | فحص حالة الخادم ونواة المنصة |
+| **المصادقة** | `/api/v1/auth/login` | `POST` | عام | تسجيل الدخول واستخراج JWT Token |
+| **المسوقين** | `/api/v1/affiliates/register` | `POST` | عام | تسجيل مسوق جديد وتوليد كود الإحالة |
+| **المسوقين** | `/api/v1/affiliates/dashboard` | `GET` | `Bearer Token` (Affiliate) | عرض إحصائيات وعمولات وقائمة عملاء المسوق |
+| **المنشآت** | `/api/v1/tenants/register` | `POST` | عام | حجز منشأة سحابية جديدة وربطها بالمسوق |
+
+---
+
+## 🗺️ خطة التطوير والمراحل القادمة (Roadmap)
+
+* [x] **المرحلة 1:** بناء النواة متعددة المستأجرين (Multi-Tenant Core) ونظام تسجيل المسوقين والمنشآت.
+* [ ] **المرحلة 2:** ضبط توجيه الـ Subdomains والـ Nginx وبناء واجهات الـ Frontend وتصميم الـ Design System الموحد.
+* [ ] **المرحلة 3:** ربط بوابات الدفع الإلكترونية وأتمتة تجديد/إيقاف الاشتراكات السحابية.
+* [ ] **المرحلة 4:** تجهيز ودمج نظام الشحن واللوجستيات السحابي وتطبيق المناديب.
+* [ ] **المرحلة 5:** تجهيز ودمج نظام نقاط البيع السحابية (POS) المتوافق مع الفوترة الإلكترونية.
+* [ ] **المرحلة 6:** بناء نظام إدارة صالات الألعاب والكافيهات.
+* [ ] **المرحلة 7:** لوحة الإدارة المركزية (Super Admin) وإطلاق شبكة المسوقين في السعودية ومصر.
+
+---
+
+## ⚙️ متطلبات التشغيل المحلي (Getting Started)
+
+### المتطلبات الأساسية
+
+* **Node.js:** v18.0.0 أو أحدث
+* **MongoDB:** نسخة محلية أو خادم MongoDB Atlas
+
+### خطوات التثبيت والتشغيل
+
+1. **تثبيت الاعتماديات:**
+```bash
+npm install
+
+```
+
+
+2. **إعداد ملف متغيرات البيئة (`.env`):**
+قم بإنشاء ملف `.env` في المجلد الرئيسي وضع به إعدادات المنفذ وقواعد البيانات وسر تشفير الـ JWT.
+3. **تشغيل الخادم في وضع التطوير:**
+```bash
+npm run dev
+
+```
+
+
+4. **التشغيل للإنتاج:**
+```bash
+npm start
+
+```
+
+
+
+---
+
+## 📄 الترخيص (License)
+
+جميع الحقوق محفوظة لمنصة **صَرْح السحابية (SARH Cloud)** © 2026.
+
+```
+
+```
+</file>
+
+<file path="src/middlewares/auth.js">
+// src/middlewares/auth.js
+⋮----
+export const protect = async(req, res, next) =>
+⋮----
+export const restrictTo = (...roles) =>
+export const requireSuperAdmin = (req, res, next) =>
+</file>
+
+<file path="src/models/Order.js">
+// src/models/Order.js
+⋮----
+returnedQuantity: { type: Number, default: 0 }, // ✅ الحقل الأساسي لتتبع المرتجعات
+</file>
+
+<file path="src/models/PaymentProof.js">
+// التطبيق المستهدف بالدفع
+</file>
+
+<file path="src/modules/affiliate/affiliateController.js">
+// src/modules/affiliate/affiliateController.js
+⋮----
+export const registerAffiliate = async(req, res) =>
+⋮----
+// توليد كود إحالة مميز (مثال: SRH-A1B2)
+⋮----
+commissionRate: 0.25 // 25% ثابتة
+⋮----
+// src/modules/affiliate/affiliateController.js (إضافة دالة الإحصائيات)
+⋮----
+export const getAffiliateDashboard = async(req, res) =>
+⋮----
+// جلب جميع المنشآت المرتبطة بهذا المسوق
+⋮----
+// حساب الإحصائيات التشغيلية
+⋮----
+export const requestPayout = async(req, res) =>
+⋮----
+// تهيئة كائن المحفظة وقيمها إن لم تكن موجودة
+⋮----
+// التحقق الصارم من كفاية الرصيد
+⋮----
+// توليد مرجع فريد للعملية
+⋮----
+// خصم المبلغ وإضافته إلى سجل العمليات payoutHistory
+</file>
+
+<file path="src/modules/affiliate/affiliateRoutes.js">
+// src/modules/affiliate/affiliateRoutes.js
+⋮----
+// تسجيل مسوق جديد (عام)
+⋮----
+// لوحة تحكم المسوق (محمية - للمسوقين فقط)
+</file>
+
+<file path="src/modules/auth/authController.js">
+// src/modules/auth/authController.js
+⋮----
+const signToken = (id, role) =>
+⋮----
+export const login = async(req, res) =>
+export const register = async(req, res) =>
+⋮----
+// فحص النطاق
+⋮----
+// تجهيز الاشتراكات المستقلة
+⋮----
+// تفعيل التجربة المجانية للتطبيق المختار فقط
+</file>
+
+<file path="src/modules/pos/posController.js">
+// src/modules/pos/posController.js
+⋮----
+// إنشاء فاتورة بيع جديدة + خصم المخزن + تحديث الدرج
+// إنشاء فاتورة بيع جديدة + خصم المخزن + تشفير الفاتورة الضريبية ZATCA
+export const createSaleOrder = async(req, res) =>
+⋮----
+// ✅ تشفير ZATCA TLV Base64 الحقيقي
+⋮----
+vatNumber: tenant.vatNumber || '300000000000003', // الرقم الضريبي للمنشأة
+⋮----
+// إرجاع الفاتورة مع كود الـ QR المشفر
+⋮----
+// جلب فواتير وتقارير المبيعات
+export const getSalesOrders = async(req, res) =>
+// جلب ملخص تقارير المبيعات والأرباح
+export const getPosAnalytics = async(req, res) =>
+// src/modules/pos/posController.js
+⋮----
+// 1. فحص الفاتورة قبل الإرجاع
+export const getInvoiceForReturn = async(req, res) =>
+⋮----
+// حساب الكميات المتبقية لكل صنف
+⋮----
+// 2. معالجة وتثبيت المرتجع في قاعدة البيانات
+export const processReturnOrder = async(req, res) =>
+⋮----
+// ✅ زيادة العداد وتثبيته
+⋮----
+// إعادة الكميات للمخزن
+⋮----
+// فحص ما إذا كانت الفاتورة أصبحت مرتجعة بالكامل
+⋮----
+await originalOrder.save(); // ✅ سيتم الحفظ الآن لوجود الحقل في Schema
+⋮----
+// خصم من مبيعات الشيفت الحالي
+</file>
+
+<file path="src/modules/pos/posRoutes.js">
+// src/modules/pos/posRoutes.js
+⋮----
+import { getTenantSettings, updateTenantSettings } from './settingsController.js'; // ✅ استيراد متحكم الإعدادات
+⋮----
+// مسارات المنتجات والمخزون
+⋮----
+// مسارات الشيفتات
+⋮----
+// مسارات الفواتير والتقارير
+⋮----
+// مسارات إعدادات المنشأة وتخصيص الفاتورة
+</file>
+
+<file path="src/modules/pos/shiftController.js">
+// src/modules/pos/shiftController.js
+⋮----
+// فتح شيفت جديد
+export const openShift = async(req, res) =>
+⋮----
+// جلب بيانات الشيفت المفتوح حالياً
+export const getCurrentShift = async(req, res) =>
+⋮----
+// تسجيل مصروف نثري وخصمه من الدرج
+export const addExpense = async(req, res) =>
+⋮----
+// إغلاق الشيفت وتوليد بيانات تقرير Z-Report الشامل
+export const closeShift = async(req, res) =>
+</file>
+
+<file path="src/modules/subscription/subscriptionRoutes.js">
+// مسارات إدارة التحويلات للسوبر أدمن
+</file>
+
+<file path="src/modules/tenant/tenantController.js">
+// src/modules/tenant/tenantController.js
+⋮----
+export const registerTenant = async(req, res) =>
+⋮----
+// تهيئة الاتصال بقاعدة بيانات المنشأة السحابية
+⋮----
+export const checkSubdomainAvailability = async(req, res) =>
+</file>
+
+<file path="src/modules/tenant/tenantRoutes.js">
+// src/modules/tenant/tenantRoutes.js
+⋮----
+import { registerTenant, checkSubdomainAvailability } from './tenantController.js'; // <-- أضف checkSubdomainAvailability هنا
+</file>
+
+<file path="src/seeders/moduleSeeder.js">
+// src/seeders/moduleSeeder.js
+⋮----
+const seed = async() =>
+</file>
+
+<file path="src/models/Tenant.js">
+// هيكل اشتراك كل تطبيق بشكل منفصل
+⋮----
+// اشتراكات التطبيقات المنفصلة
+⋮----
+default: () => (
+</file>
+
+<file path="src/modules/subscription/subscriptionController.js">
+// 1. فحص حالة اشتراكات جميع التطبيقات للمنشأة
+export const getSubscriptionStatus = async(req, res) =>
+⋮----
+// 2. بدء تجربة مجانية 7 أيام لتطبيق جديد
+export const startAppTrial = async(req, res) =>
+⋮----
+// 3. رفع إشعار تحويل لتطبيق محدد مع منح 24 ساعة سماح فورية
+export const submitPaymentProof = async(req, res) =>
+⋮----
+// 4. لوحة الأدمن: جلب كل طلبات الدفع المعلقة
+export const getAdminPendingProofs = async(req, res) =>
+⋮----
+// 5. اعتماد السوبر أدمن وتفعيل التطبيق المحدد
+export const approvePaymentProof = async(req, res) =>
+</file>
+
+<file path="src/app.js">
+// src/app.js
+⋮----
+// إعدادات الميدل وير العامة
+⋮----
+// كشف النطاق الفرعي وتحديد المستأجر تلقائياً
+⋮----
+// مسار الفحص السريع لحالة السيرفر (Health Check)
+⋮----
+// المسارات المركزية للمنصة (Core APIs)
+⋮----
+// معالجة الروابط غير الموجودة
+</file>
+
+</files>
