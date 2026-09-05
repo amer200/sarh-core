@@ -21,7 +21,8 @@ export const login = async(req, res) => {
     }
 
     const token = signToken(user._id, user.role);
-
+    const myUser = await user.populate('tenantId');
+    // return console.log(myUser);
     res.status(200).json({
         status: 'success',
         token,
@@ -31,7 +32,8 @@ export const login = async(req, res) => {
             email: user.email,
             role: user.role,
             tenantId: user.tenantId,
-            affiliateId: user.affiliateId
+            affiliateId: user.affiliateId,
+            // tenant: myUser.tenantId
         }
     });
 };

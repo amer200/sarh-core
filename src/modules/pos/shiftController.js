@@ -54,6 +54,7 @@ export const getCurrentShift = async(req, res) => {
             data: shift || null
         });
     } catch (error) {
+        console.log(error)
         res.status(500).json({ error: 'فشل في جلب بيانات الشيفت', details: error.message });
     }
 };
