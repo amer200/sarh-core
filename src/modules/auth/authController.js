@@ -1,7 +1,8 @@
 // src/modules/auth/authController.js
 import jwt from 'jsonwebtoken';
 import User from '../../models/User.js';
-
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
 const signToken = (id, role) => {
     return jwt.sign({ id, role }, process.env.JWT_SECRET, {
         expiresIn: process.env.JWT_EXPIRES_IN || '7d'
@@ -9,34 +10,41 @@ const signToken = (id, role) => {
 };
 
 export const login = async(req, res) => {
-    const { email, password } = req.body;
+    try {
+        const { email, password } = req.body;
 
-    if (!email || !password) {
-        return res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني وكلمة المرور' });
-    }
-
-    const user = await User.findOne({ email }).select('+password');
-    if (!user || !(await user.comparePassword(password))) {
-        return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' });
-    }
-
-    const token = signToken(user._id, user.role);
-    const myUser = await user.populate('tenantId');
-    // return console.log(myUser);
-    res.status(200).json({
-        status: 'success',
-        token,
-        data: {
-            id: user._id,
-            name: user.name,
-            email: user.email,
-            role: user.role,
-            tenantId: user.tenantId,
-            affiliateId: user.affiliateId,
-            // tenant: myUser.tenantId
+        if (!email || !password) {
+            return res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني وكلمة المرور' });
         }
-    });
+
+        const user = await User.findOne({ email }).select('+password');
+        if (!user || !(await user.comparePassword(password))) {
+            return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' });
+        }
+
+        const token = signToken(user._id, user.role);
+        const myUser = await user.populate('tenantId');
+        // return console.log(myUser);
+        res.status(200).json({
+            status: 'success',
+            token,
+            data: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                role: user.role,
+                tenantId: user.tenantId,
+                affiliateId: user.affiliateId,
+                // tenant: myUser.tenantId
+            }
+        });
+    } catch (error) {
+        console.log(error)
+        res.status(500).json({ error: 'فشل تسجيل الدخول', details: error.message });
+    }
 };
+
+
 export const register = async(req, res) => {
     try {
         const { name, email, password, phone, tenantName, subdomain, activityType = 'pos', referralCode } = req.body;

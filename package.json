@@ -3,6 +3,7 @@
     "version": "1.0.0",
     "description": "",
     "main": "index.js",
+    "type": "module",
     "scripts": {
         "seed": "node src/seeders/moduleSeeder.js && node src/seeders/adminSeeder.js",
         "start": "npm run seed && node src/server.js",
