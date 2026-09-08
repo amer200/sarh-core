@@ -2,6 +2,7 @@ import RetailBranch from './models/RetailBranch.js';
 import RetailProduct from './models/RetailProduct.js';
 import RetailTransfer from './models/RetailTransfer.js';
 import RetailSale from './models/RetailSale.js';
+
 // ----------------------------------------------------
 // 1. إدارة فروع التجزئة (Retail Branches)
 // ----------------------------------------------------
@@ -11,7 +12,7 @@ export const getBranches = async(req, res) => {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         let branches = await RetailBranch.find({ tenantId, isActive: true }).sort({ isMain: -1, createdAt: 1 });
 
-        // إنشاء فرع رئيسي تلقائياً إذا لم يكن هناك فروع
+        // إنشاء فرع رئيسي تلقائياً إذا لم تكن هناك فروع
         if (branches.length === 0) {
             const defaultBranch = await RetailBranch.create({
                 tenantId,
@@ -35,6 +36,17 @@ export const createBranch = async(req, res) => {
 
         if (!name || !code) {
             return res.status(400).json({ error: 'يرجى كتابة اسم الفرع وكود الفرع' });
+        }
+
+        // ضمان وجود فرع رئيسي للمنشأة دائماً كمرجعية للمخزون
+        const existingMain = await RetailBranch.findOne({ tenantId, isMain: true });
+        if (!existingMain && !isMain) {
+            await RetailBranch.create({
+                tenantId,
+                name: 'الفرع الرئيسي والمستودع',
+                code: 'MAIN',
+                isMain: true
+            });
         }
 
         if (isMain) {
@@ -80,11 +92,22 @@ export const createMatrixProduct = async(req, res) => {
             return res.status(400).json({ error: 'يرجى إدخال اسم الموديل والسعر الأساسي' });
         }
 
-        // تعيين الفرع الافتراضي للمخزون الأولي
+        // تعيين الفرع الافتراضي للمخزون الأولي (الفرع الرئيسي والمستودع)
         let targetBranchId = initialBranchId;
         if (!targetBranchId) {
-            const mainBranch = await RetailBranch.findOne({ tenantId, isMain: true });
-            targetBranchId = mainBranch ? mainBranch._id : null;
+            let mainBranch = await RetailBranch.findOne({ tenantId, isMain: true });
+            if (!mainBranch) {
+                mainBranch = await RetailBranch.findOne({ tenantId }).sort({ createdAt: 1 });
+            }
+            if (!mainBranch) {
+                mainBranch = await RetailBranch.create({
+                    tenantId,
+                    name: 'الفرع الرئيسي والمستودع',
+                    code: 'MAIN',
+                    isMain: true
+                });
+            }
+            targetBranchId = mainBranch._id;
         }
 
         const generatedVariants = [];
@@ -96,12 +119,9 @@ export const createMatrixProduct = async(req, res) => {
 
         for (const size of sizeList) {
             for (const color of colorList) {
-                // توليد SKU تلقائي: مثال (ZRA-582910-BLK-XL)
                 const brandCode = brand ? brand.slice(0, 3).toUpperCase() : 'SRH';
                 const colorCode = color.replace(/\s+/g, '').slice(0, 3);
                 const sku = `${brandCode}-${baseCode}-${colorCode}-${size}`.toUpperCase();
-
-                // توليد باركود فريد متوافق مع الماسحات الضوئية
                 const barcode = `28${baseCode}${String(variantCounter).padStart(4, '0')}`;
 
                 generatedVariants.push({
@@ -143,17 +163,13 @@ export const createMatrixProduct = async(req, res) => {
     }
 };
 
-// جلب كافة منتجات التجزئة مع فلاتر البحث والفرع
 export const getRetailProducts = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { search, category, branchId } = req.query;
+        const { search, category } = req.query;
 
         let filter = { tenantId, isActive: true };
-
-        if (category && category !== 'الكل') {
-            filter.category = category;
-        }
+        if (category && category !== 'الكل') filter.category = category;
 
         if (search) {
             filter.$or = [
@@ -165,7 +181,6 @@ export const getRetailProducts = async(req, res) => {
         }
 
         const products = await RetailProduct.find(filter).sort({ createdAt: -1 });
-
         res.status(200).json({ status: 'success', data: products });
     } catch (error) {
         res.status(500).json({ error: 'فشل جلب المنتجات', details: error.message });
@@ -251,6 +266,8 @@ export const receiveTransfer = async(req, res) => {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         const { transferId } = req.body;
 
+        if (!transferId) return res.status(400).json({ error: 'معرّف إذن التحويل مطلوب' });
+
         const transfer = await RetailTransfer.findOne({ _id: transferId, tenantId });
         if (!transfer) return res.status(404).json({ error: 'إذن التحويل غير موجود' });
         if (transfer.status !== 'in_transit') {
@@ -287,14 +304,18 @@ export const receiveTransfer = async(req, res) => {
 
         res.status(200).json({
             status: 'success',
-            message: `تم استلام البضاعة وإضافتها لرصيد الفرع بنجاح`,
+            message: 'تم استلام البضاعة وإضافتها لرصيد الفرع بنجاح',
             data: transfer
         });
     } catch (error) {
         res.status(500).json({ error: 'فشل استلام التحويل', details: error.message });
     }
 };
-// 4. إتمام عملية بيع ملابس وتجزئة وخصم المخزون من الفرع
+
+// ----------------------------------------------------
+// 4. مبيعات كاشير التجزئة والملابس
+// ----------------------------------------------------
+
 export const checkoutRetailSale = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -304,33 +325,26 @@ export const checkoutRetailSale = async(req, res) => {
             return res.status(400).json({ error: 'السلة فارغة أو لم يتم تحديد الفرع' });
         }
 
-        // توليد رقم فاتورة التجزئة
         const salesCount = await RetailSale.countDocuments({ tenantId });
         const invoiceNumber = `RET-${String(salesCount + 1).padStart(6, '0')}`;
 
         let subtotal = 0;
         const processedItems = [];
 
-        // فحص المخزون وخصم الكمية من المقاس واللون المختار في هذا الفرع
         for (const item of items) {
             const product = await RetailProduct.findOne({ _id: item.productId, tenantId });
-            if (!product) {
-                return res.status(404).json({ error: `المنتج غير موجود: ${item.name}` });
-            }
+            if (!product) return res.status(404).json({ error: `المنتج غير موجود: ${item.name}` });
 
             const variant = product.variants.id(item.variantId);
-            if (!variant) {
-                return res.status(404).json({ error: `المقاس/اللون غير متوفر للصنف: ${item.name}` });
-            }
+            if (!variant) return res.status(404).json({ error: `المقاس/اللون غير متوفر: ${item.name}` });
 
             const branchStock = variant.stockByBranch.find(s => String(s.branchId) === String(branchId));
             if (!branchStock || branchStock.quantity < item.quantity) {
                 return res.status(400).json({
-                    error: `المخزون غير كافٍ في الفرع للصنف: ${product.name} (مقاس: ${variant.attributes.size} - لون: ${variant.attributes.color})`
+                    error: `المخزون غير كافٍ في الفرع للصنف: ${product.name} (${variant.attributes.size} - ${variant.attributes.color})`
                 });
             }
 
-            // خصم الكمية من المخزون
             branchStock.quantity -= Number(item.quantity);
             await product.save();
 
@@ -378,7 +392,6 @@ export const checkoutRetailSale = async(req, res) => {
     }
 };
 
-// 5. جلب تقارير وسجل مبيعات التجزئة
 export const getRetailSalesHistory = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);

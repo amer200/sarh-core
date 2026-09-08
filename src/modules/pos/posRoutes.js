@@ -16,7 +16,6 @@ import { getTenantSettings, updateTenantSettings } from './settingsController.js
 const router = express.Router();
 
 router.use(protect);
-router.use(resolveTenant);
 
 // مسارات المنتجات والمخزون
 router.post('/products', createProduct);

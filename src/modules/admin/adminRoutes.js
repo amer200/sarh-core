@@ -2,20 +2,26 @@ import express from 'express';
 import {
     getPlatformStats,
     getAllTenants,
+    getExpiringTenants,
     updateTenantSubscription,
+    updateTenantQuotas,
+    impersonateTenant,
+    rejectPaymentProof,
     getAllAffiliates
 } from './adminController.js';
-import { protect } from '../../middlewares/auth.js';
-import { requireSuperAdmin } from '../../middlewares/auth.js';
+import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 
 const router = express.Router();
 
-// حماية كل المسارات بـ JWT + Super Admin Role
 router.use(protect, requireSuperAdmin);
 
 router.get('/stats', getPlatformStats);
 router.get('/tenants', getAllTenants);
+router.get('/tenants/expiring', getExpiringTenants);
 router.patch('/tenants/:tenantId/subscription', updateTenantSubscription);
+router.patch('/tenants/:tenantId/quotas', updateTenantQuotas);
+router.post('/tenants/:tenantId/impersonate', impersonateTenant);
+router.post('/proofs/reject', rejectPaymentProof);
 router.get('/affiliates', getAllAffiliates);
 
 export default router;

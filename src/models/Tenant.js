@@ -1,6 +1,6 @@
+// src/models/Tenant.js
 import mongoose from 'mongoose';
 
-// هيكل اشتراك كل تطبيق بشكل منفصل
 const appSubscriptionSchema = new mongoose.Schema({
     status: {
         type: String,
@@ -31,7 +31,23 @@ const tenantSchema = new mongoose.Schema({
     instapayAddress: { type: String, default: '' },
     receiptFooter: { type: String, default: 'شكراً لزيارتكم' },
 
-    // اشتراكات التطبيقات المنفصلة
+    // الحالة والاشتراك العام للمنشأة (يتوافق مع الـ Super Admin و Stripe/Invoices)
+    subscription: {
+        status: {
+            type: String,
+            enum: ['trial', 'active', 'expired', 'suspended'],
+            default: 'trial'
+        },
+        plan: {
+            type: String,
+            enum: ['trial', 'monthly', 'yearly'],
+            default: 'trial'
+        },
+        trialEndsAt: { type: Date },
+        expiresAt: { type: Date }
+    },
+
+    // اشتراكات التطبيقات المنفصلة (تحدد فتح وغلق كل زر في لوحة التاجر)
     subscriptions: {
         pos: {
             type: appSubscriptionSchema,
@@ -46,6 +62,13 @@ const tenantSchema = new mongoose.Schema({
             default: () => ({ status: 'inactive', plan: 'none' })
         }
     },
+
+    allowedModules: {
+        type: [String],
+        default: ['pos']
+    },
+    maxBranches: { type: Number, default: 1 },
+    maxCashiers: { type: Number, default: 1 },
 
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
