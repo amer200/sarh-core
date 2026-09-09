@@ -52,6 +52,7 @@ export const registerTenant = async(req, res) => {
             email: email.toLowerCase().trim(),
             phone,
             country: country || 'EG',
+            affiliateId: matchedAffiliate ? matchedAffiliate._id : null, // ✅ تم إضافة الربط
             subscriptions: {
                 [targetModule]: {
                     status: 'trial',
@@ -116,5 +117,114 @@ export const checkSubdomainAvailability = async(req, res) => {
         res.status(200).json({ available: true, message: 'اسم النطاق متاح للاستخدام' });
     } catch (error) {
         res.status(500).json({ error: 'فشل في فحص النطاق', details: error.message });
+    }
+};
+export const getDashboardOverview = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const tenant = await Tenant.findById(tenantId);
+        if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
+
+        const startOfDay = new Date();
+        startOfDay.setHours(0, 0, 0, 0);
+
+        // 1. مبيعات وفواتير اليوم المجمعة (POS + Retail)
+        const [posTodayOrders, retailTodaySales] = await Promise.all([
+            Order.find({ tenantId, createdAt: { $gte: startOfDay } }),
+            RetailSale.find({ tenantId, createdAt: { $gte: startOfDay } }).catch(() => [])
+        ]);
+
+        const posRevenue = posTodayOrders.reduce((acc, order) => {
+            const amt = (order.financials && order.financials.totalAmount) ? order.financials.totalAmount : 0;
+            return acc + amt;
+        }, 0);
+
+        const retailRevenue = retailTodaySales.reduce((acc, sale) => {
+            return acc + (sale.grandTotal || 0);
+        }, 0);
+
+        const totalRevenueToday = Number((posRevenue + retailRevenue).toFixed(2));
+        const totalOrdersToday = posTodayOrders.length + retailTodaySales.length;
+
+        // 2. حالة الشيفت المفتوح وتنبيه الساعات المعلقة
+        const activeShift = await Shift.findOne({ tenantId, status: 'open' });
+        let shiftAlert = null;
+        if (activeShift) {
+            const shiftHours = (Date.now() - new Date(activeShift.openedAt).getTime()) / (1000 * 60 * 60);
+            shiftAlert = {
+                shiftNumber: activeShift.shiftNumber,
+                cashierName: activeShift.cashierName,
+                openedAt: activeShift.openedAt,
+                expectedCash: activeShift.expectedCash || 0,
+                hoursOpen: Number(shiftHours.toFixed(1)),
+                isOverdue: shiftHours >= 12
+            };
+        }
+
+        // 3. عدد الأصناف التي أوشكت على النفاد
+        const lowStockCount = await Product.countDocuments({
+            tenantId,
+            isActive: true,
+            $expr: { $lte: ['$stockQuantity', '$minStockAlert'] }
+        });
+
+        // 4. استهلاك الحصص والتراخيص
+        const branchCount = await RetailBranch.countDocuments({ tenantId, isActive: true }).catch(() => 1);
+        const quotas = {
+            maxBranches: tenant.maxBranches || 1,
+            currentBranches: Math.max(1, branchCount),
+            maxCashiers: tenant.maxCashiers || 1,
+            allowedModules: tenant.allowedModules || ['pos']
+        };
+
+        // 5. سجل آخر 5 إيصالات سداد للمنشأة
+        const paymentProofs = await PaymentProof.find({ tenantId })
+            .sort({ createdAt: -1 })
+            .limit(5);
+
+        // 6. الحساب الزمني الدقيق للاشتراكات المنفصلة
+        const now = new Date();
+        const apps = ['pos', 'retail', 'fleet'];
+        const subscriptionsData = {};
+
+        apps.forEach(app => {
+            const sub = (tenant.subscriptions && tenant.subscriptions[app]) ? tenant.subscriptions[app] : { status: 'inactive' };
+            const expiryDate = sub.expiresAt ? new Date(sub.expiresAt) : sub.trialEndsAt ? new Date(sub.trialEndsAt) : null;
+            let daysLeft = 0;
+            if (expiryDate) {
+                daysLeft = Math.max(0, Math.ceil((expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
+            }
+
+            subscriptionsData[app] = {
+                status: sub.status || 'inactive',
+                plan: sub.plan || 'none',
+                daysLeft,
+                expiryDate: expiryDate ? expiryDate.toISOString() : null,
+                isBlocked: !expiryDate || now > expiryDate
+            };
+        });
+
+        res.status(200).json({
+            status: 'success',
+            data: {
+                tenant: {
+                    name: tenant.name,
+                    subdomain: tenant.subdomain,
+                    currency: tenant.currency || 'ج.م',
+                    phone: tenant.phone || ''
+                },
+                metrics: {
+                    totalRevenueToday,
+                    totalOrdersToday,
+                    lowStockCount,
+                    activeShift: shiftAlert
+                },
+                quotas,
+                subscriptions: subscriptionsData,
+                paymentProofs
+            }
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل استخراج مؤشرات لوحة التحكم', details: error.message });
     }
 };

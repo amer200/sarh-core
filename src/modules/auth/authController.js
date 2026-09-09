@@ -1,10 +1,11 @@
 // src/modules/auth/authController.js
 import jwt from 'jsonwebtoken';
 import User from '../../models/User.js';
-import mongoose from 'mongoose';
+import Tenant from '../../models/Tenant.js'; // تم إضافة الاستيراد المفقود
 import bcrypt from 'bcryptjs';
-const signToken = (id, role) => {
-    return jwt.sign({ id, role }, process.env.JWT_SECRET, {
+
+const signToken = (id, role, tenantId = null) => {
+    return jwt.sign({ id, role, tenantId }, process.env.JWT_SECRET, {
         expiresIn: process.env.JWT_EXPIRES_IN || '7d'
     });
 };
@@ -17,14 +18,14 @@ export const login = async(req, res) => {
             return res.status(400).json({ error: 'يرجى إدخال البريد الإلكتروني وكلمة المرور' });
         }
 
-        const user = await User.findOne({ email }).select('+password');
+        const user = await User.findOne({ email }).select('+password').populate('tenantId');
         if (!user || !(await user.comparePassword(password))) {
             return res.status(401).json({ error: 'بيانات الدخول غير صحيحة' });
         }
 
-        const token = signToken(user._id, user.role);
-        const myUser = await user.populate('tenantId');
-        // return console.log(myUser);
+        const tenantId = user.tenantId ? user.tenantId._id : null;
+        const token = signToken(user._id, user.role, tenantId);
+
         res.status(200).json({
             status: 'success',
             token,
@@ -34,37 +35,42 @@ export const login = async(req, res) => {
                 email: user.email,
                 role: user.role,
                 tenantId: user.tenantId,
-                affiliateId: user.affiliateId,
-                // tenant: myUser.tenantId
+                affiliateId: user.affiliateId
             }
         });
     } catch (error) {
-        console.log(error)
+        console.error('Login Error:', error);
         res.status(500).json({ error: 'فشل تسجيل الدخول', details: error.message });
     }
 };
-
 
 export const register = async(req, res) => {
     try {
         const { name, email, password, phone, tenantName, subdomain, activityType = 'pos', referralCode } = req.body;
 
-        // فحص النطاق
-        const existingTenant = await Tenant.findOne({ subdomain });
+        if (!subdomain || !email || !password) {
+            return res.status(400).json({ error: 'جميع الحقول الأساسية مطلوبة' });
+        }
+
+        const cleanSubdomain = subdomain.toLowerCase().trim();
+        const existingTenant = await Tenant.findOne({ subdomain: cleanSubdomain });
         if (existingTenant) {
             return res.status(400).json({ error: 'اسم النطاق الفرعي محجوز مسبقاً، اختر اسماً آخر' });
         }
 
+        const existingUser = await User.findOne({ email: email.toLowerCase().trim() });
+        if (existingUser) {
+            return res.status(400).json({ error: 'البريد الإلكتروني مسجل مسبقاً' });
+        }
+
         const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-        // تجهيز الاشتراكات المستقلة
         const initialSubscriptions = {
             pos: { status: 'inactive', plan: 'none' },
             retail: { status: 'inactive', plan: 'none' },
             fleet: { status: 'inactive', plan: 'none' }
         };
 
-        // تفعيل التجربة المجانية للتطبيق المختار فقط
         const targetApp = activityType === 'retail' ? 'retail' : 'pos';
         initialSubscriptions[targetApp] = {
             status: 'trial',
@@ -74,31 +80,37 @@ export const register = async(req, res) => {
 
         const tenant = await Tenant.create({
             name: tenantName || name,
-            subdomain,
+            subdomain: cleanSubdomain,
             phone: phone || '',
             email: email || '',
-            subscriptions: initialSubscriptions
+            subscriptions: initialSubscriptions,
+            subscription: {
+                status: 'trial',
+                plan: 'trial',
+                trialEndsAt
+            }
         });
 
         const user = await User.create({
             name,
-            email,
+            email: email.toLowerCase().trim(),
             password,
-            role: 'ADMIN',
+            role: 'TENANT_OWNER',
             tenantId: tenant._id,
-            phone: phone || '',
-            referredBy: referralCode || undefined
+            phone: phone || ''
         });
 
-        const token = generateToken(user._id, tenant._id, user.role);
+        // استخدام دالة signToken الموحدة وتمرير الـ tenantId
+        const token = signToken(user._id, user.role, tenant._id);
 
         res.status(201).json({
             status: 'success',
-            message: 'تم تسجيل المنشأة وتفعيل أسبوع التجربة للتطبيق المختار بنجاح',
+            message: 'تم تسجيل المنشأة وتفعيل أسبوع التجربة بنجاح',
             token,
             data: { user, tenant }
         });
     } catch (error) {
+        console.error('Register Error:', error);
         res.status(500).json({ error: 'فشل إنشاء الحساب', details: error.message });
     }
 };

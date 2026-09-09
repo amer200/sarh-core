@@ -62,7 +62,12 @@ const tenantSchema = new mongoose.Schema({
             default: () => ({ status: 'inactive', plan: 'none' })
         }
     },
-
+    affiliateId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Affiliate',
+        default: null,
+        index: true
+    },
     allowedModules: {
         type: [String],
         default: ['pos']

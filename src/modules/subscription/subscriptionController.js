@@ -1,5 +1,6 @@
 import Tenant from '../../models/Tenant.js';
 import PaymentProof from '../../models/PaymentProof.js';
+import Affiliate from '../../models/Affiliate.js';
 
 // 1. فحص حالة اشتراكات جميع التطبيقات للمنشأة
 export const getSubscriptionStatus = async(req, res) => {
@@ -161,7 +162,7 @@ export const getAdminPendingProofs = async(req, res) => {
     }
 };
 
-// 5. اعتماد السوبر أدمن وتفعيل التطبيق المحدد
+// 5. اعتماد السوبر أدمن وتفعيل التطبيق المحدد وإيداع عمولة المسوق
 export const approvePaymentProof = async(req, res) => {
     try {
         const { proofId, durationMonths = 1 } = req.body;
@@ -169,14 +170,21 @@ export const approvePaymentProof = async(req, res) => {
         const proof = await PaymentProof.findById(proofId);
         if (!proof) return res.status(404).json({ error: 'طلب التحويل غير موجود' });
 
+        if (proof.status === 'approved') {
+            return res.status(400).json({ error: 'تم اعتماد هذا التحويل مسبقاً' });
+        }
+
         proof.status = 'approved';
         proof.reviewedAt = new Date();
+        proof.reviewedBy = req.user ? req.user._id : null;
         await proof.save();
 
         const expiresAt = new Date();
         expiresAt.setMonth(expiresAt.getMonth() + Number(durationMonths));
 
         const tenant = await Tenant.findById(proof.tenantId);
+        let creditedCommission = 0;
+
         if (tenant) {
             if (!tenant.subscriptions) tenant.subscriptions = {};
 
@@ -186,14 +194,41 @@ export const approvePaymentProof = async(req, res) => {
                 expiresAt
             };
 
+            // دعم المتجر التجريبي الحالي: إذا لم يكن مرتبطاً بمسوق بعد، نربطه بآخر مسوق نشط
+            if (!tenant.affiliateId) {
+                const latestAffiliate = await Affiliate.findOne({ status: 'active' }).sort({ createdAt: -1 });
+                if (latestAffiliate) {
+                    tenant.affiliateId = latestAffiliate._id;
+                }
+            }
+
+            tenant.markModified('subscriptions');
             await tenant.save();
+
+            // احتساب وإيداع العمولة في محفظة المسوق فورياً
+            if (tenant.affiliateId) {
+                const affiliate = await Affiliate.findById(tenant.affiliateId);
+                if (affiliate) {
+                    if (!affiliate.wallet) {
+                        affiliate.wallet = { totalEarned: 0, currentBalance: 0, payoutHistory: [] };
+                    }
+
+                    const rate = affiliate.commissionRate || 0.25;
+                    creditedCommission = Number(((proof.amount || 250) * rate).toFixed(2));
+
+                    affiliate.wallet.currentBalance = (Number(affiliate.wallet.currentBalance) || 0) + creditedCommission;
+                    affiliate.wallet.totalEarned = (Number(affiliate.wallet.totalEarned) || 0) + creditedCommission;
+                    await affiliate.save();
+                }
+            }
         }
 
         res.status(200).json({
             status: 'success',
-            message: `تم تفعيل اشتراك تطبيق (${proof.appModule.toUpperCase()}) حتى ${expiresAt.toLocaleDateString('ar-EG')}`
+            message: `تم تفعيل اشتراك (${proof.appModule.toUpperCase()}) وإيداع عمولة المسوق (${creditedCommission} ج.م) بنجاح`,
+            creditedCommission
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل اعتماد الاشتراك', details: error.message });
+        res.status(500).json({ error: 'فشل اعتماد الاشتراك وإيداع العمولة', details: error.message });
     }
 };

@@ -1,6 +1,5 @@
 // src/middlewares/tenantResolver.js
 import Tenant from '../models/Tenant.js';
-import { getTenantConnection } from '../tenant_db/connectionManager.js';
 import jwt from 'jsonwebtoken';
 
 export const resolveTenant = async(req, res, next) => {
@@ -26,7 +25,7 @@ export const resolveTenant = async(req, res, next) => {
                 const token = req.headers.authorization.split(' ')[1];
                 req.user = jwt.verify(token, process.env.JWT_SECRET);
             } catch {
-                // يُترك لميدلوير المصادقة اللاحق
+                // يُترك للميدلوير اللاحق
             }
         }
 
@@ -35,7 +34,7 @@ export const resolveTenant = async(req, res, next) => {
             return next();
         }
 
-        // 3. استخراج الـ Subdomain
+        // 3. استخراج النطاق الفرعي (Subdomain)
         let subdomain = req.headers['x-tenant-subdomain'];
         const isCloudHost = hostname.includes('onrender.com') || hostname.includes('vercel.app');
         if (!subdomain && parts.length >= 3 && !isCloudHost) {
@@ -59,21 +58,18 @@ export const resolveTenant = async(req, res, next) => {
         }
 
         req.tenant = tenant;
+        req.tenantId = tenant._id;
 
-        // استثناء مسارات الدفع والاشتراك لتسمح للتاجر بالسداد دائماً
+        // استثناء مسارات الاشتراكات والدفع دائماً
         if (req.path.startsWith('/api/v1/subscriptions')) {
-            if (tenant.subdomain) {
-                req.tenantDb = await getTenantConnection(tenant.subdomain);
-            }
             return next();
         }
-
-        // 4. الحظر الفوري إذا كانت المنشأة مجمدة إدارياً (تحقق صريح وآمن بدون Optional Chaining)
+        // 4. الحظر الفوري إذا كانت المنشأة مجمدة إدارياً
         const generalStatus = (tenant.subscription && tenant.subscription.status) ? tenant.subscription.status : 'trial';
-        if (!tenant.isActive || generalStatus === 'expired' || generalStatus === 'suspended') {
+        if (!tenant.isActive || generalStatus === 'suspended') {
             return res.status(403).json({
-                code: 'SUBSCRIPTION_EXPIRED',
-                error: 'حساب المنشأة منتهي أو موقوف إدارياً. يرجى سداد الاشتراك لاستئناف العمل.',
+                code: 'TENANT_SUSPENDED',
+                error: 'حساب المنشأة موقوف إدارياً. يرجى سداد الاشتراك لاستئناف العمل.',
                 requiresPayment: true,
                 tenant: { name: tenant.name, subdomain: tenant.subdomain }
             });
@@ -81,9 +77,9 @@ export const resolveTenant = async(req, res, next) => {
 
         const now = new Date();
 
-        // 5. فحص صلاحية موديول الكاشير POS تحديداً
+        // 5. فحص اشتراك كاشير المطاعم (POS) بشكل مستقل تماماً
         if (req.path.startsWith('/api/v1/pos')) {
-            const posSub = (tenant.subscriptions && tenant.subscriptions.pos) ? tenant.subscriptions.pos : null;
+            const posSub = tenant.subscriptions && tenant.subscriptions.pos;
             const isPosValid = posSub && (
                 (posSub.status === 'active' && (!posSub.expiresAt || new Date(posSub.expiresAt) >= now)) ||
                 (posSub.status === 'trial' && (!posSub.trialEndsAt || new Date(posSub.trialEndsAt) >= now)) ||
@@ -93,15 +89,16 @@ export const resolveTenant = async(req, res, next) => {
             if (!isPosValid) {
                 return res.status(403).json({
                     code: 'POS_MODULE_LOCKED',
-                    error: 'اشتراك كاشير المطاعم غير مفعل أو انتهت فترته التجريبية. يرجى التفعيل للبدء.',
+                    appModule: 'pos',
+                    error: 'اشتراك نظام كاشير المطاعم غير مفعل أو انتهت صلاحيته.',
                     requiresPayment: true
                 });
             }
         }
 
-        // 6. فحص صلاحية موديول التجزئة Retail
+        // 6. فحص اشتراك كاشير الملابس والتجزئة (Retail) بشكل مستقل تماماً
         if (req.path.startsWith('/api/v1/retail')) {
-            const retailSub = (tenant.subscriptions && tenant.subscriptions.retail) ? tenant.subscriptions.retail : null;
+            const retailSub = tenant.subscriptions && tenant.subscriptions.retail;
             const isRetailValid = retailSub && (
                 (retailSub.status === 'active' && (!retailSub.expiresAt || new Date(retailSub.expiresAt) >= now)) ||
                 (retailSub.status === 'trial' && (!retailSub.trialEndsAt || new Date(retailSub.trialEndsAt) >= now)) ||
@@ -111,13 +108,12 @@ export const resolveTenant = async(req, res, next) => {
             if (!isRetailValid) {
                 return res.status(403).json({
                     code: 'RETAIL_MODULE_LOCKED',
-                    error: 'اشتراك نظام التجزئة والملابس غير مفعل. يرجى تفعيل الباقة.',
+                    appModule: 'retail',
+                    error: 'اشتراك نظام التجزئة والملابس غير مفعل أو انتهت صلاحيته.',
                     requiresPayment: true
                 });
             }
         }
-
-        req.tenantDb = await getTenantConnection(tenant.subdomain);
         next();
     } catch (error) {
         return res.status(500).json({ error: 'خطأ داخلي في فحص المنشأة', details: error.message });

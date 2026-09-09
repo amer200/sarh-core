@@ -23,36 +23,50 @@ export const createSaleOrder = async(req, res) => {
         let subtotal = 0;
         let totalTax = 0;
         const orderItems = [];
+        const deductedProducts = []; // لتتبع الأصناف المخصومة في حال احتجنا لعمل Rollback
 
         for (const item of items) {
-            const product = await Product.findOne({ _id: item.productId, tenantId });
-            if (!product) {
-                return res.status(404).json({ error: `المنتج (${item.name || item.productId}) غير موجود` });
-            }
+            // الخصم الذري المباشر على مستوى قاعدة البيانات لمنع Race Condition
+            const updatedProduct = await Product.findOneAndUpdate({
+                _id: item.productId,
+                tenantId,
+                stockQuantity: { $gte: Number(item.quantity) }
+            }, {
+                $inc: { stockQuantity: -Number(item.quantity) }
+            }, { new: true });
 
-            if (product.stockQuantity < item.quantity) {
+            if (!updatedProduct) {
+                // التراجع عن خصم الأصناف السابقة فورياً
+                for (const rollback of deductedProducts) {
+                    await Product.findByIdAndUpdate(rollback.id, {
+                        $inc: { stockQuantity: rollback.qty }
+                    });
+                }
+
+                const checkProduct = await Product.findById(item.productId);
+                const currentStock = checkProduct ? checkProduct.stockQuantity : 0;
                 return res.status(400).json({
-                    error: `الكمية المتوفرة من [${product.name}] هي (${product.stockQuantity}) فقط!`
+                    error: `فشلت العملية: الكمية المتوفرة من [${checkProduct ? checkProduct.name : 'الصنف'}] هي (${currentStock}) فقط!`
                 });
             }
 
-            const itemTotal = product.sellingPrice * item.quantity;
-            const itemTax = itemTotal * (product.taxRate || 0.15);
+            deductedProducts.push({ id: updatedProduct._id, qty: Number(item.quantity) });
+
+            const itemTotal = updatedProduct.sellingPrice * item.quantity;
+            const effectiveTaxRate = tenant.taxRate !== undefined ? (tenant.taxRate / 100) : (updatedProduct.taxRate || 0.15);
+            const itemTax = itemTotal * effectiveTaxRate;
 
             subtotal += itemTotal;
             totalTax += itemTax;
 
             orderItems.push({
-                productId: product._id,
-                name: product.name,
-                unitPrice: product.sellingPrice,
-                costPrice: product.costPrice,
+                productId: updatedProduct._id,
+                name: updatedProduct.name,
+                unitPrice: updatedProduct.sellingPrice,
+                costPrice: updatedProduct.costPrice || 0,
                 quantity: item.quantity,
                 totalPrice: itemTotal
             });
-
-            product.stockQuantity -= item.quantity;
-            await product.save();
         }
 
         const netSubtotal = subtotal - (Number(discount) || 0);
@@ -62,10 +76,10 @@ export const createSaleOrder = async(req, res) => {
         const invoiceNumber = `POS-${Date.now().toString().slice(-6)}`;
         const invoiceDate = new Date();
 
-        // ✅ تشفير ZATCA TLV Base64 الحقيقي
+        // تشفير ZATCA TLV
         const zatcaTlvString = generateZatcaTlvBase64({
-            sellerName: tenant.name || 'مؤسسة صَرْح التجارية',
-            vatNumber: tenant.vatNumber || '300000000000003', // الرقم الضريبي للمنشأة
+            sellerName: tenant.name || 'مؤسسة صَرْح',
+            vatNumber: tenant.vatNumber || '300000000000003',
             invoiceTimestamp: invoiceDate,
             totalAmount: finalTotal,
             taxAmount: totalTax
@@ -99,7 +113,6 @@ export const createSaleOrder = async(req, res) => {
         }
         await activeShift.save();
 
-        // إرجاع الفاتورة مع كود الـ QR المشفر
         const orderData = order.toObject();
         orderData.zatcaQr = zatcaTlvString;
         orderData.tenantInfo = {
@@ -108,15 +121,18 @@ export const createSaleOrder = async(req, res) => {
             commercialRegister: tenant.commercialRegister,
             phone: tenant.phone,
             address: tenant.address,
-            receiptFooter: tenant.receiptFooter
+            receiptFooter: tenant.receiptFooter,
+            currency: tenant.currency || 'ج.م'
         };
+
         res.status(201).json({
             status: 'success',
-            message: 'تم إصدار الفاتورة وتوليد الرمز الضريبي ZATCA بنجاح',
+            message: 'تم إصدار الفاتورة وتحديث المخزون بنجاح',
             data: orderData
         });
 
     } catch (error) {
+        console.error('POS Sale Error:', error);
         res.status(500).json({ error: 'فشل في إتمام عملية البيع', details: error.message });
     }
 };

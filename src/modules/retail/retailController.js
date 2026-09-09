@@ -330,37 +330,49 @@ export const checkoutRetailSale = async(req, res) => {
 
         let subtotal = 0;
         const processedItems = [];
-
         for (const item of items) {
-            const product = await RetailProduct.findOne({ _id: item.productId, tenantId });
-            if (!product) return res.status(404).json({ error: `المنتج غير موجود: ${item.name}` });
+            // خصم ذري مباشر من المتغير داخل الفرع المحدد
+            const updatedProduct = await RetailProduct.findOneAndUpdate({
+                _id: item.productId,
+                tenantId,
+                'variants._id': item.variantId,
+                'variants.stockByBranch': {
+                    $elemMatch: {
+                        branchId: branchId,
+                        quantity: { $gte: Number(item.quantity) }
+                    }
+                }
+            }, {
+                $inc: {
+                    'variants.$[v].stockByBranch.$[b].quantity': -Number(item.quantity)
+                }
+            }, {
+                arrayFilters: [
+                    { 'v._id': item.variantId },
+                    { 'b.branchId': branchId }
+                ],
+                new: true
+            });
 
-            const variant = product.variants.id(item.variantId);
-            if (!variant) return res.status(404).json({ error: `المقاس/اللون غير متوفر: ${item.name}` });
-
-            const branchStock = variant.stockByBranch.find(s => String(s.branchId) === String(branchId));
-            if (!branchStock || branchStock.quantity < item.quantity) {
+            if (!updatedProduct) {
                 return res.status(400).json({
-                    error: `المخزون غير كافٍ في الفرع للصنف: ${product.name} (${variant.attributes.size} - ${variant.attributes.color})`
+                    error: `الرصيد غير كافٍ في هذا الفرع للصنف: ${item.name} (${item.size || ''} - ${item.color || ''})`
                 });
             }
 
-            branchStock.quantity -= Number(item.quantity);
-            await product.save();
-
-            const itemTotal = Number(variant.price) * Number(item.quantity);
+            const itemTotal = Number(item.unitPrice) * Number(item.quantity);
             subtotal += itemTotal;
 
             processedItems.push({
-                productId: product._id,
-                variantId: variant._id,
-                name: product.name,
-                brand: product.brand || '',
-                sku: variant.sku,
-                barcode: variant.barcode,
-                size: variant.attributes.size,
-                color: variant.attributes.color,
-                unitPrice: variant.price,
+                productId: item.productId,
+                variantId: item.variantId,
+                name: item.name,
+                brand: item.brand || '',
+                sku: item.sku,
+                barcode: item.barcode,
+                size: item.size,
+                color: item.color,
+                unitPrice: item.unitPrice,
                 quantity: Number(item.quantity),
                 totalPrice: itemTotal
             });
