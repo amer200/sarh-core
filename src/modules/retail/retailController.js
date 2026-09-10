@@ -2,7 +2,7 @@ import RetailBranch from './models/RetailBranch.js';
 import RetailProduct from './models/RetailProduct.js';
 import RetailTransfer from './models/RetailTransfer.js';
 import RetailSale from './models/RetailSale.js';
-
+import RetailShift from './models/RetailShift.js';
 // ----------------------------------------------------
 // 1. إدارة فروع التجزئة (Retail Branches)
 // ----------------------------------------------------
@@ -316,93 +316,6 @@ export const receiveTransfer = async(req, res) => {
 // 4. مبيعات كاشير التجزئة والملابس
 // ----------------------------------------------------
 
-export const checkoutRetailSale = async(req, res) => {
-    try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { branchId, items, paymentMethod, discountAmount = 0, customerPhone } = req.body;
-
-        if (!branchId || !items || items.length === 0) {
-            return res.status(400).json({ error: 'السلة فارغة أو لم يتم تحديد الفرع' });
-        }
-
-        const salesCount = await RetailSale.countDocuments({ tenantId });
-        const invoiceNumber = `RET-${String(salesCount + 1).padStart(6, '0')}`;
-
-        let subtotal = 0;
-        const processedItems = [];
-        for (const item of items) {
-            // خصم ذري مباشر من المتغير داخل الفرع المحدد
-            const updatedProduct = await RetailProduct.findOneAndUpdate({
-                _id: item.productId,
-                tenantId,
-                'variants._id': item.variantId,
-                'variants.stockByBranch': {
-                    $elemMatch: {
-                        branchId: branchId,
-                        quantity: { $gte: Number(item.quantity) }
-                    }
-                }
-            }, {
-                $inc: {
-                    'variants.$[v].stockByBranch.$[b].quantity': -Number(item.quantity)
-                }
-            }, {
-                arrayFilters: [
-                    { 'v._id': item.variantId },
-                    { 'b.branchId': branchId }
-                ],
-                new: true
-            });
-
-            if (!updatedProduct) {
-                return res.status(400).json({
-                    error: `الرصيد غير كافٍ في هذا الفرع للصنف: ${item.name} (${item.size || ''} - ${item.color || ''})`
-                });
-            }
-
-            const itemTotal = Number(item.unitPrice) * Number(item.quantity);
-            subtotal += itemTotal;
-
-            processedItems.push({
-                productId: item.productId,
-                variantId: item.variantId,
-                name: item.name,
-                brand: item.brand || '',
-                sku: item.sku,
-                barcode: item.barcode,
-                size: item.size,
-                color: item.color,
-                unitPrice: item.unitPrice,
-                quantity: Number(item.quantity),
-                totalPrice: itemTotal
-            });
-        }
-
-        const discount = Number(discountAmount) || 0;
-        const grandTotal = Math.max(0, subtotal - discount);
-
-        const sale = await RetailSale.create({
-            tenantId,
-            branchId,
-            invoiceNumber,
-            items: processedItems,
-            subtotal,
-            discountAmount: discount,
-            grandTotal,
-            paymentMethod: paymentMethod || 'cash',
-            customerPhone: customerPhone || '',
-            cashierId: req.user ? req.user._id : null
-        });
-
-        res.status(201).json({
-            status: 'success',
-            message: 'تم إتمام عملية البيع وخصم المخزون بنجاح',
-            data: sale
-        });
-    } catch (error) {
-        res.status(500).json({ error: 'فشل إتمام البيع', details: error.message });
-    }
-};
 
 export const getRetailSalesHistory = async(req, res) => {
     try {
@@ -420,5 +333,226 @@ export const getRetailSalesHistory = async(req, res) => {
         res.status(200).json({ status: 'success', data: sales });
     } catch (error) {
         res.status(500).json({ error: 'فشل جلب المبيعات', details: error.message });
+    }
+};
+
+// ====================================================
+// إدارة ورديات التجزئة (Retail Shifts)
+// ====================================================
+
+export const openRetailShift = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { branchId, openingCash = 0 } = req.body;
+
+        if (!branchId) {
+            return res.status(400).json({ error: 'يرجى تحديد الفرع لفتح الوردية' });
+        }
+
+        const existingShift = await RetailShift.findOne({ tenantId, branchId, status: 'open' });
+        if (existingShift) {
+            return res.status(200).json({ status: 'success', data: existingShift });
+        }
+
+        const count = await RetailShift.countDocuments({ tenantId });
+        const shiftNumber = `RSH-${String(count + 1).padStart(4, '0')}`;
+
+        const shift = await RetailShift.create({
+            tenantId,
+            branchId,
+            cashierId: req.user._id,
+            cashierName: req.user.name || 'كاشير التجزئة',
+            shiftNumber,
+            openingCash: Number(openingCash) || 0,
+            expectedCash: Number(openingCash) || 0,
+            status: 'open'
+        });
+
+        res.status(201).json({ status: 'success', data: shift });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل فتح وردية التجزئة', details: error.message });
+    }
+};
+
+export const getCurrentRetailShift = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { branchId } = req.query;
+
+        const filter = { tenantId, status: 'open' };
+        if (branchId) filter.branchId = branchId;
+
+        const shift = await RetailShift.findOne(filter);
+        res.status(200).json({ status: 'success', data: shift || null });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل جلب الوردية الحالية', details: error.message });
+    }
+};
+
+export const closeRetailShift = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { shiftId, actualCash = 0, notes = '' } = req.body;
+
+        const shift = await RetailShift.findOne({ _id: shiftId, tenantId, status: 'open' });
+        if (!shift) {
+            return res.status(404).json({ error: 'الوردية غير موجودة أو تم إغلاقها مسبقاً' });
+        }
+
+        const actual = Number(actualCash) || 0;
+        const difference = actual - (shift.expectedCash || 0);
+
+        shift.actualCash = actual;
+        shift.difference = Number(difference.toFixed(2));
+        shift.notes = notes;
+        shift.status = 'closed';
+        shift.closedAt = new Date();
+        await shift.save();
+
+        res.status(200).json({
+            status: 'success',
+            message: 'تم إغلاق الوردية وإصدار تقرير جرد التجزئة بنجاح',
+            data: shift
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل إغلاق وردية التجزئة', details: error.message });
+    }
+};
+
+// ====================================================
+// مبيعات كاشير التجزئة مع الـ Atomic Rollback والربط بالشيفت
+// ====================================================
+
+export const checkoutRetailSale = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { branchId, items, paymentMethod = 'cash', discountAmount = 0, customerPhone } = req.body;
+
+        if (!branchId || !items || items.length === 0) {
+            return res.status(400).json({ error: 'السلة فارغة أو لم يتم تحديد الفرع' });
+        }
+
+        // فحص وجود وردية مفتوحة للكاشير في هذا الفرع
+        const activeShift = await RetailShift.findOne({ tenantId, branchId, status: 'open' });
+        if (!activeShift) {
+            return res.status(400).json({ error: 'يجب فتح وردية كاشير في هذا الفرع قبل بدء البيع' });
+        }
+
+        const salesCount = await RetailSale.countDocuments({ tenantId });
+        const invoiceNumber = `RET-${String(salesCount + 1).padStart(6, '0')}`;
+
+        let subtotal = 0;
+        const processedItems = [];
+        const deductedVariants = []; // لتنفيذ الـ Rollback في حالة العجز
+
+        for (const item of items) {
+            const qty = Number(item.quantity);
+
+            // خصم ذري مباشر من المتغير داخل الفرع
+            const updatedProduct = await RetailProduct.findOneAndUpdate({
+                _id: item.productId,
+                tenantId,
+                'variants._id': item.variantId,
+                'variants.stockByBranch': {
+                    $elemMatch: {
+                        branchId: branchId,
+                        quantity: { $gte: qty }
+                    }
+                }
+            }, {
+                $inc: {
+                    'variants.$[v].stockByBranch.$[b].quantity': -qty
+                }
+            }, {
+                arrayFilters: [
+                    { 'v._id': item.variantId },
+                    { 'b.branchId': branchId }
+                ],
+                new: true
+            });
+
+            // إذا فشل الخصم لصنف معين، تراجع فوراً عن كل الأصناف التي تم خصمها مسبقاً في هذه الفاتورة
+            if (!updatedProduct) {
+                for (const rollback of deductedVariants) {
+                    await RetailProduct.updateOne({
+                        _id: rollback.productId,
+                        tenantId
+                    }, {
+                        $inc: {
+                            'variants.$[v].stockByBranch.$[b].quantity': rollback.qty
+                        }
+                    }, {
+                        arrayFilters: [
+                            { 'v._id': rollback.variantId },
+                            { 'b.branchId': branchId }
+                        ]
+                    });
+                }
+
+                return res.status(400).json({
+                    error: `الرصيد غير كافٍ في الفرع للصنف: ${item.name} (${item.size || ''} - ${item.color || ''})`
+                });
+            }
+
+            deductedVariants.push({
+                productId: item.productId,
+                variantId: item.variantId,
+                qty
+            });
+
+            const itemTotal = Number(item.unitPrice) * qty;
+            subtotal += itemTotal;
+
+            processedItems.push({
+                productId: item.productId,
+                variantId: item.variantId,
+                name: item.name,
+                brand: item.brand || '',
+                sku: item.sku,
+                barcode: item.barcode,
+                size: item.size,
+                color: item.color,
+                unitPrice: item.unitPrice,
+                quantity: qty,
+                totalPrice: itemTotal
+            });
+        }
+
+        const discount = Number(discountAmount) || 0;
+        const grandTotal = Math.max(0, subtotal - discount);
+
+        const sale = await RetailSale.create({
+            tenantId,
+            branchId,
+            shiftId: activeShift._id,
+            invoiceNumber,
+            items: processedItems,
+            subtotal,
+            discountAmount: discount,
+            grandTotal,
+            paymentMethod,
+            customerPhone: customerPhone || '',
+            cashierId: req.user ? req.user._id : null
+        });
+
+        // ترحيل الإيراد للوردية المفتوحة
+        if (paymentMethod === 'cash') {
+            activeShift.cashSales = (activeShift.cashSales || 0) + grandTotal;
+            activeShift.expectedCash = (activeShift.expectedCash || 0) + grandTotal;
+        } else if (paymentMethod === 'card') {
+            activeShift.cardSales = (activeShift.cardSales || 0) + grandTotal;
+        } else if (paymentMethod === 'instapay') {
+            activeShift.instapaySales = (activeShift.instapaySales || 0) + grandTotal;
+        }
+        activeShift.totalSales = (activeShift.totalSales || 0) + grandTotal;
+        await activeShift.save();
+
+        res.status(201).json({
+            status: 'success',
+            message: 'تم إتمام عملية البيع وخصم المخزون بنجاح',
+            data: sale
+        });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل إتمام البيع', details: error.message });
     }
 };

@@ -12,7 +12,7 @@ import posRoutes from './modules/pos/posRoutes.js';
 import subscriptionRoutes from './modules/subscription/subscriptionRoutes.js';
 import adminRoutes from './modules/admin/adminRoutes.js';
 import retailRoutes from './modules/retail/retailRoutes.js';
-
+import loungeRoutes from './modules/lounge/loungeRoutes.js';
 dotenv.config();
 
 const app = express();
@@ -40,6 +40,7 @@ app.use('/api/v1/pos', posRoutes);
 app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/retail', retailRoutes);
+app.use('/api/v1/lounge', loungeRoutes);
 // معالجة الروابط غير الموجودة
 app.use((req, res) => {
     res.status(404).json({ error: `المسار المطلوب غير موجود: ${req.originalUrl}` });

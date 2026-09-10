@@ -10,6 +10,12 @@ const saleItemSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         required: true
     },
+    shiftId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'RetailShift',
+        required: true,
+        index: true
+    },
     name: { type: String, required: true },
     brand: { type: String, default: '' },
     sku: { type: String, required: true },

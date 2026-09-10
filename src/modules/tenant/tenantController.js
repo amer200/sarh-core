@@ -3,7 +3,12 @@ import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
 import Affiliate from '../../models/Affiliate.js';
 import { getTenantConnection } from '../../tenant_db/connectionManager.js';
-
+import Order from '../../models/Order.js';
+import Shift from '../../models/Shift.js';
+import Product from '../../models/Product.js';
+import PaymentProof from '../../models/PaymentProof.js';
+import RetailSale from '../retail/models/RetailSale.js';
+import RetailBranch from '../retail/models/RetailBranch.js';
 export const registerTenant = async(req, res) => {
     try {
         const {
@@ -121,9 +126,29 @@ export const checkSubdomainAvailability = async(req, res) => {
 };
 export const getDashboardOverview = async(req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const tenant = await Tenant.findById(tenantId);
-        if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
+        let tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        let tenant = null;
+
+        if (tenantId) {
+            tenant = await Tenant.findById(tenantId);
+        }
+
+        // دعم السوبر أدمن إذا دخل المعاينة بالنطاق أو المعرّف
+        if (!tenant && req.user && req.user.role === 'SUPER_ADMIN') {
+            const querySubdomain = req.query.subdomain || req.headers['x-tenant-subdomain'];
+            const queryTenantId = req.query.tenantId;
+
+            if (queryTenantId) {
+                tenant = await Tenant.findById(queryTenantId);
+            } else if (querySubdomain) {
+                tenant = await Tenant.findOne({ subdomain: querySubdomain.toLowerCase().trim() });
+            }
+            if (tenant) tenantId = tenant._id;
+        }
+
+        if (!tenant) {
+            return res.status(404).json({ error: 'المنشأة غير موجودة في النظام' });
+        }
 
         const startOfDay = new Date();
         startOfDay.setHours(0, 0, 0, 0);
@@ -146,7 +171,7 @@ export const getDashboardOverview = async(req, res) => {
         const totalRevenueToday = Number((posRevenue + retailRevenue).toFixed(2));
         const totalOrdersToday = posTodayOrders.length + retailTodaySales.length;
 
-        // 2. حالة الشيفت المفتوح وتنبيه الساعات المعلقة
+        // 2. حالة الشيفت المفتوح
         const activeShift = await Shift.findOne({ tenantId, status: 'open' });
         let shiftAlert = null;
         if (activeShift) {
@@ -161,14 +186,14 @@ export const getDashboardOverview = async(req, res) => {
             };
         }
 
-        // 3. عدد الأصناف التي أوشكت على النفاد
+        // 3. نواقص المخزن
         const lowStockCount = await Product.countDocuments({
             tenantId,
             isActive: true,
             $expr: { $lte: ['$stockQuantity', '$minStockAlert'] }
         });
 
-        // 4. استهلاك الحصص والتراخيص
+        // 4. الحصص المصرح بها
         const branchCount = await RetailBranch.countDocuments({ tenantId, isActive: true }).catch(() => 1);
         const quotas = {
             maxBranches: tenant.maxBranches || 1,
@@ -177,14 +202,14 @@ export const getDashboardOverview = async(req, res) => {
             allowedModules: tenant.allowedModules || ['pos']
         };
 
-        // 5. سجل آخر 5 إيصالات سداد للمنشأة
+        // 5. سجل آخر إيصالات سداد خاصة بهذه المنشأة
         const paymentProofs = await PaymentProof.find({ tenantId })
             .sort({ createdAt: -1 })
-            .limit(5);
+            .limit(10);
 
         // 6. الحساب الزمني الدقيق للاشتراكات المنفصلة
         const now = new Date();
-        const apps = ['pos', 'retail', 'fleet'];
+        const apps = ['pos', 'retail', 'fleet', 'lounge'];
         const subscriptionsData = {};
 
         apps.forEach(app => {
@@ -195,12 +220,16 @@ export const getDashboardOverview = async(req, res) => {
                 daysLeft = Math.max(0, Math.ceil((expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
             }
 
+            const isValid = (sub.status === 'active' && expiryDate && expiryDate > now) ||
+                (sub.status === 'trial' && expiryDate && expiryDate > now) ||
+                (sub.status === 'pending_approval' && sub.graceEndsAt && new Date(sub.graceEndsAt) > now);
+
             subscriptionsData[app] = {
                 status: sub.status || 'inactive',
                 plan: sub.plan || 'none',
                 daysLeft,
                 expiryDate: expiryDate ? expiryDate.toISOString() : null,
-                isBlocked: !expiryDate || now > expiryDate
+                isBlocked: !isValid
             };
         });
 
@@ -225,6 +254,7 @@ export const getDashboardOverview = async(req, res) => {
             }
         });
     } catch (error) {
+        console.error('getDashboardOverview Error:', error);
         res.status(500).json({ error: 'فشل استخراج مؤشرات لوحة التحكم', details: error.message });
     }
 };

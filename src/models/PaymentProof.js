@@ -10,7 +10,7 @@ const paymentProofSchema = new mongoose.Schema({
     // التطبيق المستهدف بالدفع
     appModule: {
         type: String,
-        enum: ['pos', 'retail', 'fleet'],
+        enum: ['pos', 'retail', 'fleet', 'lounge'],
         required: true,
         default: 'pos'
     },

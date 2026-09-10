@@ -53,6 +53,10 @@ const tenantSchema = new mongoose.Schema({
             type: appSubscriptionSchema,
             default: () => ({ status: 'inactive', plan: 'none' })
         },
+        lounge: {
+            type: appSubscriptionSchema,
+            default: () => ({ status: 'inactive', plan: 'none' })
+        },
         retail: {
             type: appSubscriptionSchema,
             default: () => ({ status: 'inactive', plan: 'none' })

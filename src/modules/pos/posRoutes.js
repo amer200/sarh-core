@@ -1,7 +1,6 @@
 // src/modules/pos/posRoutes.js
 import express from 'express';
 import { protect } from '../../middlewares/auth.js';
-import { resolveTenant } from '../../middlewares/tenantIsolation.js';
 import { createProduct, getProducts, updateStock } from './productController.js';
 import { openShift, getCurrentShift, addExpense, closeShift } from './shiftController.js';
 import {

@@ -114,6 +114,23 @@ export const resolveTenant = async(req, res, next) => {
                 });
             }
         }
+        if (req.path.startsWith('/api/v1/lounge')) {
+            const loungeSub = tenant.subscriptions && tenant.subscriptions.lounge;
+            const isLoungeValid = loungeSub && (
+                (loungeSub.status === 'active' && (!loungeSub.expiresAt || new Date(loungeSub.expiresAt) >= now)) ||
+                (loungeSub.status === 'trial' && (!loungeSub.trialEndsAt || new Date(loungeSub.trialEndsAt) >= now)) ||
+                (loungeSub.status === 'pending_approval' && (!loungeSub.graceEndsAt || new Date(loungeSub.graceEndsAt) >= now))
+            );
+
+            if (!isLoungeValid) {
+                return res.status(403).json({
+                    code: 'LOUNGE_MODULE_LOCKED',
+                    appModule: 'lounge',
+                    error: 'اشتراك نظام إدارة صالات الألعاب غير مفعل أو انتهت صلاحيته.',
+                    requiresPayment: true
+                });
+            }
+        }
         next();
     } catch (error) {
         return res.status(500).json({ error: 'خطأ داخلي في فحص المنشأة', details: error.message });

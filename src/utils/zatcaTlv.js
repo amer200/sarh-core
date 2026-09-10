@@ -16,6 +16,7 @@ const toTLV = (tag, value) => {
 /**
  * توليد الـ Base64 TLV String المتوافق تماماً مع قارئ ZATCA
  */
+// داخل src/utils/zatcaTlv.js
 export const generateZatcaTlvBase64 = ({
     sellerName,
     vatNumber,
@@ -23,9 +24,12 @@ export const generateZatcaTlvBase64 = ({
     totalAmount,
     taxAmount
 }) => {
+    // تنسيق YYYY-MM-DDTHH:MM:SSZ بدون ميلي ثانية
+    const formattedDate = new Date(invoiceTimestamp).toISOString().split('.')[0] + 'Z';
+
     const tlv1 = toTLV(1, sellerName);
     const tlv2 = toTLV(2, vatNumber);
-    const tlv3 = toTLV(3, new Date(invoiceTimestamp).toISOString());
+    const tlv3 = toTLV(3, formattedDate);
     const tlv4 = toTLV(4, Number(totalAmount).toFixed(2));
     const tlv5 = toTLV(5, Number(taxAmount).toFixed(2));
 

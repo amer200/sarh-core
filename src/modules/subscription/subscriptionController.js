@@ -77,10 +77,9 @@ export const startAppTrial = async(req, res) => {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         const { appModule } = req.body;
 
-        if (!appModule || !['pos', 'retail'].includes(appModule)) {
+        if (!appModule || !['pos', 'retail', 'lounge'].includes(appModule)) {
             return res.status(400).json({ error: 'تطبيق غير صالح' });
         }
-
         const tenant = await Tenant.findById(tenantId);
         if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
 
@@ -163,6 +162,9 @@ export const getAdminPendingProofs = async(req, res) => {
 };
 
 // 5. اعتماد السوبر أدمن وتفعيل التطبيق المحدد وإيداع عمولة المسوق
+// src/modules/subscription/subscriptionController.js
+
+// 5. اعتماد السوبر أدمن وتفعيل التطبيق المحدد وإيداع عمولة المسوق
 export const approvePaymentProof = async(req, res) => {
     try {
         const { proofId, durationMonths = 1 } = req.body;
@@ -174,6 +176,7 @@ export const approvePaymentProof = async(req, res) => {
             return res.status(400).json({ error: 'تم اعتماد هذا التحويل مسبقاً' });
         }
 
+        // تحديث حالة إشعار الدفع
         proof.status = 'approved';
         proof.reviewedAt = new Date();
         proof.reviewedBy = req.user ? req.user._id : null;
@@ -188,13 +191,28 @@ export const approvePaymentProof = async(req, res) => {
         if (tenant) {
             if (!tenant.subscriptions) tenant.subscriptions = {};
 
+            // 1. تفعيل الموديول المستهدف بالدفع وتحديث تاريخ انتهائه
             tenant.subscriptions[proof.appModule] = {
                 status: 'active',
                 plan: Number(durationMonths) >= 12 ? 'yearly' : 'monthly',
-                expiresAt
+                expiresAt: expiresAt
             };
 
-            // دعم المتجر التجريبي الحالي: إذا لم يكن مرتبطاً بمسوق بعد، نربطه بآخر مسوق نشط
+            // 2. تفعيل المنشأة ككل وإلغاء التجميد العام
+            tenant.isActive = true;
+            if (!tenant.subscription) {
+                tenant.subscription = {};
+            }
+            tenant.subscription.status = 'active';
+            tenant.subscription.plan = Number(durationMonths) >= 12 ? 'yearly' : 'monthly';
+
+            // تمديد التاريخ العام إذا كان منتهياً أو أقل من تاريخ انتهاء هذا الموديول
+            const currentGeneralExpiry = tenant.subscription.expiresAt ? new Date(tenant.subscription.expiresAt) : null;
+            if (!currentGeneralExpiry || currentGeneralExpiry < expiresAt) {
+                tenant.subscription.expiresAt = expiresAt;
+            }
+
+            // 3. ربط المسوق إذا لم يكن مسجلاً
             if (!tenant.affiliateId) {
                 const latestAffiliate = await Affiliate.findOne({ status: 'active' }).sort({ createdAt: -1 });
                 if (latestAffiliate) {
@@ -203,9 +221,10 @@ export const approvePaymentProof = async(req, res) => {
             }
 
             tenant.markModified('subscriptions');
+            tenant.markModified('subscription');
             await tenant.save();
 
-            // احتساب وإيداع العمولة في محفظة المسوق فورياً
+            // 4. احتساب وإيداع العمولة (25%) في محفظة المسوق
             if (tenant.affiliateId) {
                 const affiliate = await Affiliate.findById(tenant.affiliateId);
                 if (affiliate) {
@@ -225,8 +244,12 @@ export const approvePaymentProof = async(req, res) => {
 
         res.status(200).json({
             status: 'success',
-            message: `تم تفعيل اشتراك (${proof.appModule.toUpperCase()}) وإيداع عمولة المسوق (${creditedCommission} ج.م) بنجاح`,
-            creditedCommission
+            message: `تم اعتماد التحويل وتفعيل اشتراك (${proof.appModule.toUpperCase()}) وإيداع عمولة المسوق (${creditedCommission} ج.م) بنجاح`,
+            data: {
+                appModule: proof.appModule,
+                expiresAt: expiresAt,
+                creditedCommission: creditedCommission
+            }
         });
     } catch (error) {
         res.status(500).json({ error: 'فشل اعتماد الاشتراك وإيداع العمولة', details: error.message });

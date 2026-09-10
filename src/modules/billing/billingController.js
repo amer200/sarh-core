@@ -12,6 +12,11 @@ const DEFAULT_MODULE_PRICING = {
         monthly: { EGP: 250, SAR: 249, USD: 15 },
         yearly: { EGP: 2500, SAR: 2490, USD: 150 }
     },
+    lounge: {
+        name: 'صَرْح Lounge للألعاب والبلايستيشن',
+        monthly: { EGP: 250, SAR: 249, USD: 15 },
+        yearly: { EGP: 2500, SAR: 2490, USD: 150 }
+    },
     retail: {
         name: 'صَرْح Retail للملابس والتجزئة',
         monthly: { EGP: 250, SAR: 249, USD: 15 },
@@ -34,7 +39,7 @@ export const createCheckoutSession = async(req, res) => {
             return res.status(404).json({ error: 'المنشأة غير موجودة' });
         }
 
-        const validModuleKey = ['pos', 'retail', 'fleet'].includes(moduleKey) ? moduleKey : 'pos';
+        const validModuleKey = ['pos', 'retail', 'fleet', 'lounge'].includes(moduleKey) ? moduleKey : 'pos';
         const cleanCurrency = currency === 'ج.م' ? 'EGP' : currency;
 
         // البحث عن تسعير النظام من قاعدة البيانات مع وجود بديل احتياطي فوري

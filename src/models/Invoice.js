@@ -5,12 +5,18 @@ const invoiceSchema = new mongoose.Schema({
     tenantId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tenant',
-        required: true
+        required: true,
+        index: true
     },
     invoiceNumber: {
         type: String,
-        unique: true,
         required: true
+    },
+    moduleKey: {
+        type: String,
+        enum: ['pos', 'retail', 'fleet', 'lounge'],
+        required: true,
+        default: 'pos'
     },
     amount: {
         type: Number,
@@ -19,7 +25,7 @@ const invoiceSchema = new mongoose.Schema({
     currency: {
         type: String,
         enum: ['SAR', 'EGP', 'USD'],
-        default: 'SAR'
+        default: 'EGP'
     },
     plan: {
         type: String,
@@ -29,7 +35,8 @@ const invoiceSchema = new mongoose.Schema({
     status: {
         type: String,
         enum: ['pending', 'paid', 'failed'],
-        default: 'pending'
+        default: 'pending',
+        index: true
     },
     affiliateCommission: {
         affiliateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Affiliate' },
@@ -45,6 +52,9 @@ const invoiceSchema = new mongoose.Schema({
         type: Date
     }
 }, { timestamps: true });
+
+// فهرس مركب يمنع تكرار رقم الفاتورة لنفس المنشأة فقط
+invoiceSchema.index({ tenantId: 1, invoiceNumber: 1 }, { unique: true });
 
 const Invoice = mongoose.model('Invoice', invoiceSchema);
 export default Invoice;
