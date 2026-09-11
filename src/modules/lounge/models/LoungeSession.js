@@ -32,7 +32,11 @@ const loungeSessionSchema = new mongoose.Schema({
         required: true,
         index: true
     },
-    shiftId: { type: mongoose.Schema.Types.ObjectId, ref: 'Shift', default: null },
+    shiftId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'LoungeShift',
+        default: null
+    },
     roomId: { type: mongoose.Schema.Types.ObjectId, ref: 'LoungeRoom', required: true },
     status: {
         type: String,

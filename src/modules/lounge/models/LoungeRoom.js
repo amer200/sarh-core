@@ -14,6 +14,8 @@ const loungeRoomSchema = new mongoose.Schema({
         enum: ['PS', 'SIM'],
         default: 'PS'
     },
+    supportsPS4: { type: Boolean, default: true },
+    supportsPS5: { type: Boolean, default: true },
     rates: {
         ps4Single: { type: Number, default: 20 },
         ps4Multi: { type: Number, default: 30 },

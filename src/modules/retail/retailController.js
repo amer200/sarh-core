@@ -3,6 +3,8 @@ import RetailProduct from './models/RetailProduct.js';
 import RetailTransfer from './models/RetailTransfer.js';
 import RetailSale from './models/RetailSale.js';
 import RetailShift from './models/RetailShift.js';
+import mongoose from 'mongoose';
+
 // ----------------------------------------------------
 // 1. إدارة فروع التجزئة (Retail Branches)
 // ----------------------------------------------------
@@ -432,30 +434,33 @@ export const checkoutRetailSale = async(req, res) => {
             return res.status(400).json({ error: 'السلة فارغة أو لم يتم تحديد الفرع' });
         }
 
+        const branchObjId = mongoose.Types.ObjectId.isValid(branchId) ? new mongoose.Types.ObjectId(branchId) : branchId;
+
         // فحص وجود وردية مفتوحة للكاشير في هذا الفرع
-        const activeShift = await RetailShift.findOne({ tenantId, branchId, status: 'open' });
+        const activeShift = await RetailShift.findOne({ tenantId, branchId: branchObjId, status: 'open' });
         if (!activeShift) {
             return res.status(400).json({ error: 'يجب فتح وردية كاشير في هذا الفرع قبل بدء البيع' });
         }
 
-        const salesCount = await RetailSale.countDocuments({ tenantId });
-        const invoiceNumber = `RET-${String(salesCount + 1).padStart(6, '0')}`;
+        const invoiceNumber = `RET-${Date.now().toString().slice(-6)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
         let subtotal = 0;
         const processedItems = [];
-        const deductedVariants = []; // لتنفيذ الـ Rollback في حالة العجز
+        const deductedVariants = [];
 
         for (const item of items) {
             const qty = Number(item.quantity);
+            const productObjId = mongoose.Types.ObjectId.isValid(item.productId) ? new mongoose.Types.ObjectId(item.productId) : item.productId;
+            const variantObjId = mongoose.Types.ObjectId.isValid(item.variantId) ? new mongoose.Types.ObjectId(item.variantId) : item.variantId;
 
-            // خصم ذري مباشر من المتغير داخل الفرع
+            // خصم ذري مباشر من المتغير داخل الفرع مع Cast صريح للـ ArrayFilters
             const updatedProduct = await RetailProduct.findOneAndUpdate({
-                _id: item.productId,
+                _id: productObjId,
                 tenantId,
-                'variants._id': item.variantId,
+                'variants._id': variantObjId,
                 'variants.stockByBranch': {
                     $elemMatch: {
-                        branchId: branchId,
+                        branchId: branchObjId,
                         quantity: { $gte: qty }
                     }
                 }
@@ -465,13 +470,13 @@ export const checkoutRetailSale = async(req, res) => {
                 }
             }, {
                 arrayFilters: [
-                    { 'v._id': item.variantId },
-                    { 'b.branchId': branchId }
+                    { 'v._id': variantObjId },
+                    { 'b.branchId': branchObjId }
                 ],
                 new: true
             });
 
-            // إذا فشل الخصم لصنف معين، تراجع فوراً عن كل الأصناف التي تم خصمها مسبقاً في هذه الفاتورة
+            // تراجع فوري عن الأصناف السابقة عند العجز
             if (!updatedProduct) {
                 for (const rollback of deductedVariants) {
                     await RetailProduct.updateOne({
@@ -484,7 +489,7 @@ export const checkoutRetailSale = async(req, res) => {
                     }, {
                         arrayFilters: [
                             { 'v._id': rollback.variantId },
-                            { 'b.branchId': branchId }
+                            { 'b.branchId': branchObjId }
                         ]
                     });
                 }
@@ -495,8 +500,8 @@ export const checkoutRetailSale = async(req, res) => {
             }
 
             deductedVariants.push({
-                productId: item.productId,
-                variantId: item.variantId,
+                productId: productObjId,
+                variantId: variantObjId,
                 qty
             });
 
@@ -504,8 +509,8 @@ export const checkoutRetailSale = async(req, res) => {
             subtotal += itemTotal;
 
             processedItems.push({
-                productId: item.productId,
-                variantId: item.variantId,
+                productId: productObjId,
+                variantId: variantObjId,
                 name: item.name,
                 brand: item.brand || '',
                 sku: item.sku,
@@ -523,7 +528,7 @@ export const checkoutRetailSale = async(req, res) => {
 
         const sale = await RetailSale.create({
             tenantId,
-            branchId,
+            branchId: branchObjId,
             shiftId: activeShift._id,
             invoiceNumber,
             items: processedItems,
@@ -553,6 +558,7 @@ export const checkoutRetailSale = async(req, res) => {
             data: sale
         });
     } catch (error) {
+        console.error('checkoutRetailSale Error:', error);
         res.status(500).json({ error: 'فشل إتمام البيع', details: error.message });
     }
 };

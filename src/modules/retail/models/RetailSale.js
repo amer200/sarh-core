@@ -1,3 +1,4 @@
+// src/modules/retail/models/RetailSale.js
 import mongoose from 'mongoose';
 
 const saleItemSchema = new mongoose.Schema({
@@ -9,12 +10,6 @@ const saleItemSchema = new mongoose.Schema({
     variantId: {
         type: mongoose.Schema.Types.ObjectId,
         required: true
-    },
-    shiftId: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'RetailShift',
-        required: true,
-        index: true
     },
     name: { type: String, required: true },
     brand: { type: String, default: '' },
@@ -39,36 +34,27 @@ const retailSaleSchema = new mongoose.Schema({
         ref: 'RetailBranch',
         required: true
     },
+    shiftId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'RetailShift',
+        required: true,
+        index: true
+    },
     invoiceNumber: {
         type: String,
         required: true
     },
     items: [saleItemSchema],
-    subtotal: {
-        type: Number,
-        required: true
-    },
-    taxAmount: {
-        type: Number,
-        default: 0
-    },
-    discountAmount: {
-        type: Number,
-        default: 0
-    },
-    grandTotal: {
-        type: Number,
-        required: true
-    },
+    subtotal: { type: Number, required: true },
+    taxAmount: { type: Number, default: 0 },
+    discountAmount: { type: Number, default: 0 },
+    grandTotal: { type: Number, required: true },
     paymentMethod: {
         type: String,
         enum: ['cash', 'card', 'instapay', 'split'],
         default: 'cash'
     },
-    customerPhone: {
-        type: String,
-        default: ''
-    },
+    customerPhone: { type: String, default: '' },
     status: {
         type: String,
         enum: ['completed', 'refunded', 'exchanged'],
@@ -83,4 +69,4 @@ const retailSaleSchema = new mongoose.Schema({
 retailSaleSchema.index({ tenantId: 1, invoiceNumber: 1 }, { unique: true });
 retailSaleSchema.index({ tenantId: 1, branchId: 1, createdAt: -1 });
 
-export default mongoose.model('RetailSale', retailSaleSchema);
+export default mongoose.models.RetailSale || mongoose.model('RetailSale', retailSaleSchema);

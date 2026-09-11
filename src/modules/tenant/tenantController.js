@@ -168,8 +168,15 @@ export const getDashboardOverview = async(req, res) => {
             return acc + (sale.grandTotal || 0);
         }, 0);
 
-        const totalRevenueToday = Number((posRevenue + retailRevenue).toFixed(2));
-        const totalOrdersToday = posTodayOrders.length + retailTodaySales.length;
+        const loungeTodaySessions = await LoungeSession.find({
+            tenantId,
+            status: 'closed',
+            endTime: { $gte: startOfDay }
+        }).catch(() => []);
+        const loungeRevenue = loungeTodaySessions.reduce((sum, s) => sum + (s.totalPrice || 0), 0);
+
+        const totalRevenueToday = Number((posRevenue + retailRevenue + loungeRevenue).toFixed(2));
+        const totalOrdersToday = posTodayOrders.length + retailTodaySales.length + loungeTodaySessions.length;
 
         // 2. حالة الشيفت المفتوح
         const activeShift = await Shift.findOne({ tenantId, status: 'open' });

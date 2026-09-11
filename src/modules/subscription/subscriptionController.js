@@ -10,7 +10,7 @@ export const getSubscriptionStatus = async(req, res) => {
         if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
 
         const now = new Date();
-        const apps = ['pos', 'retail', 'fleet'];
+        const apps = ['pos', 'retail', 'fleet', 'lounge'];
         const result = {};
 
         let needsSave = false;

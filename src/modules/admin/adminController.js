@@ -137,7 +137,7 @@ export const updateTenantSubscription = async(req, res) => {
         const now = new Date();
 
         // 1. التحكم المستقل في تطبيق محدد (POS / Retail / Fleet)
-        if (appModule && ['pos', 'retail', 'fleet'].includes(appModule)) {
+        if (appModule && ['pos', 'retail', 'fleet', 'lounge'].includes(appModule)) {
             if (!tenant.subscriptions[appModule]) {
                 tenant.subscriptions[appModule] = { status: 'inactive', plan: 'none' };
             }

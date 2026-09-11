@@ -1,4 +1,6 @@
 # Logs
+*-end.txt
+
 logs
 *.log
 npm-debug.log*

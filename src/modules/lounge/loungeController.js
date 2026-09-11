@@ -4,11 +4,11 @@ import LoungeSession from './models/LoungeSession.js';
 import LoungeShift from './models/LoungeShift.js';
 import LoungeProduct from './models/LoungeProduct.js';
 import LoungeRefund from './models/LoungeRefund.js';
+
 // ==========================================
 // 1. ورديات الصالة المستقلة (Lounge Shifts)
 // ==========================================
 
-// جلب شيفت الصالة المفتوح حالياً
 export const getCurrentLoungeShift = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -21,7 +21,6 @@ export const getCurrentLoungeShift = async(req, res) => {
     }
 };
 
-// فتح شيفت صالة جديد مع استرجاع المفتوح إن وُجد لمنع التعليق
 export const openLoungeShift = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -54,7 +53,6 @@ export const openLoungeShift = async(req, res) => {
     }
 };
 
-// إغلاق وتقفيل شيفت الصالة المستقل وتوليد تقرير Z-Report الخاص بالصالة
 export const closeLoungeShift = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -104,6 +102,17 @@ export const closeLoungeShift = async(req, res) => {
         res.status(500).json({ error: 'فشل تقفيل وردية الصالة', details: error.message });
     }
 };
+
+export const getLoungeShiftsHistory = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const shifts = await LoungeShift.find({ tenantId, status: 'closed' }).sort({ closedAt: -1 }).limit(30);
+        res.status(200).json({ status: 'success', data: shifts });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل جلب سجل الورديات', details: error.message });
+    }
+};
+
 // ==========================================
 // 2. الغرف والأجهزة وتشغيل الجلسات
 // ==========================================
@@ -118,18 +127,24 @@ export const getRoomsWithActiveSessions = async(req, res) => {
                     tenantId,
                     name: 'غرفة 1 (PS4)',
                     deviceType: 'PS',
+                    supportsPS4: true,
+                    supportsPS5: false,
                     rates: { ps4Single: 25, ps4Multi: 35, ps5Single: 45, ps5Multi: 60, simPrice: 60 }
                 },
                 {
                     tenantId,
                     name: 'غرفة VIP (PS4 + PS5)',
                     deviceType: 'PS',
+                    supportsPS4: true,
+                    supportsPS5: true,
                     rates: { ps4Single: 30, ps4Multi: 40, ps5Single: 50, ps5Multi: 70, simPrice: 60 }
                 },
                 {
                     tenantId,
                     name: 'محاكي قيادة F1',
                     deviceType: 'SIM',
+                    supportsPS4: false,
+                    supportsPS5: false,
                     rates: { ps4Single: 20, ps4Multi: 30, ps5Single: 40, ps5Multi: 50, simPrice: 70 }
                 }
             ]);
@@ -168,7 +183,44 @@ export const getRoomsWithActiveSessions = async(req, res) => {
     }
 };
 
-// src/modules/lounge/loungeController.js
+export const saveLoungeRoom = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const { id, name, deviceType, supportsPS4, supportsPS5, rates } = req.body;
+
+        if (!name) return res.status(400).json({ error: 'اسم الجهاز أو الغرفة مطلوب' });
+
+        if (id && !id.startsWith('r_')) {
+            const updated = await LoungeRoom.findOneAndUpdate({ _id: id, tenantId }, { name, deviceType, supportsPS4: !!supportsPS4, supportsPS5: !!supportsPS5, rates }, { new: true });
+            return res.status(200).json({ status: 'success', data: updated });
+        }
+
+        const created = await LoungeRoom.create({
+            tenantId,
+            name,
+            deviceType,
+            supportsPS4: supportsPS4 !== undefined ? !!supportsPS4 : true,
+            supportsPS5: supportsPS5 !== undefined ? !!supportsPS5 : true,
+            rates
+        });
+
+        res.status(201).json({ status: 'success', data: created });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل حفظ الغرفة', details: error.message });
+    }
+};
+
+export const deleteLoungeRoom = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const { id } = req.params;
+
+        await LoungeRoom.findOneAndUpdate({ _id: id, tenantId }, { isActive: false });
+        res.status(200).json({ status: 'success', message: 'تم حذف الجهاز بنجاح' });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل حذف الجهاز', details: error.message });
+    }
+};
 
 export const toggleRoomSession = async(req, res) => {
     try {
@@ -186,7 +238,6 @@ export const toggleRoomSession = async(req, res) => {
 
         const now = new Date();
 
-        // إنهاء الجلسة وحساب الفاتورة
         if (activeSession) {
             if (activeSession.status === 'pending_void') {
                 return res.status(400).json({ error: 'الغرفة بانتظار موافقة الإلغاء' });
@@ -209,12 +260,11 @@ export const toggleRoomSession = async(req, res) => {
             let totalBilledMins = 0;
             const intervalsDetails = [];
 
-            // خوارزمية المحاكي (SIM)
             if (room.deviceType === 'SIM') {
                 totalBilledMins = Math.max(30, Math.ceil((totalActualMins - 5) / 30) * 30);
                 if (totalActualMins <= 5) totalBilledMins = 30;
 
-                const simRate = (room.rates && room.rates.simPrice) ? room.rates.simPrice : 60;
+                const simRate = (room && room.rates && room.rates.simPrice) ? room.rates.simPrice : 60;
                 timeCost = (totalBilledMins / 60) * simRate;
 
                 intervalsDetails.push({
@@ -223,7 +273,6 @@ export const toggleRoomSession = async(req, res) => {
                     cost: Math.round(timeCost)
                 });
             } else {
-                // خوارزمية البلايستيشن (PS)
                 totalBilledMins = 60;
                 if (totalActualMins >= 75) {
                     totalBilledMins = 60 + Math.floor((totalActualMins - 60 + 15) / 30) * 30;
@@ -236,12 +285,12 @@ export const toggleRoomSession = async(req, res) => {
 
                     if (activeSession.consoleType === 'PS4') {
                         rate = inv.playMode === 'multi' ?
-                            ((room.rates && room.rates.ps4Multi) ? room.rates.ps4Multi : 30) :
-                            ((room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 20);
+                            ((room && room.rates && room.rates.ps4Multi) ? room.rates.ps4Multi : 30) :
+                            ((room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 20);
                     } else {
                         rate = inv.playMode === 'multi' ?
-                            ((room.rates && room.rates.ps5Multi) ? room.rates.ps5Multi : 50) :
-                            ((room.rates && room.rates.ps5Single) ? room.rates.ps5Single : 40);
+                            ((room && room.rates && room.rates.ps5Multi) ? room.rates.ps5Multi : 50) :
+                            ((room && room.rates && room.rates.ps5Single) ? room.rates.ps5Single : 40);
                     }
 
                     const cost = ((totalBilledMins * ratio) / 60) * (rate || 0);
@@ -268,7 +317,6 @@ export const toggleRoomSession = async(req, res) => {
             activeSession.totalPrice = finalTotal;
             await activeSession.save();
 
-            // ترحيل المبلغ لوردية الصالة المستقلة
             const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
             if (activeShift) {
                 activeShift.timeSales = (activeShift.timeSales || 0) + Math.round(timeCost);
@@ -293,7 +341,6 @@ export const toggleRoomSession = async(req, res) => {
                 }
             });
 
-            // بدء جلسة جديدة
         } else {
             const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
             const newSession = await LoungeSession.create({
@@ -320,6 +367,7 @@ export const toggleRoomSession = async(req, res) => {
         res.status(500).json({ error: 'فشل معالجة الجلسة', details: error.message });
     }
 };
+
 export const switchSessionMode = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id);
@@ -394,6 +442,36 @@ export const getSessionCharges = async(req, res) => {
     }
 };
 
+export const removeChargeFromSession = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const { roomId, chargeId } = req.params;
+
+        const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
+        if (!session) return res.status(404).json({ error: 'الجلسة غير موجودة' });
+
+        const chargeIndex = session.charges.findIndex(c => String(c._id) === String(chargeId));
+        if (chargeIndex === -1) return res.status(404).json({ error: 'الطلب غير مسجل' });
+
+        const charge = session.charges[chargeIndex];
+
+        if (charge.productId) {
+            const prod = await LoungeProduct.findOne({ _id: charge.productId, tenantId });
+            if (prod && prod.isCountable) {
+                prod.stock += (charge.qty || 1);
+                await prod.save();
+            }
+        }
+
+        session.charges.splice(chargeIndex, 1);
+        await session.save();
+
+        res.status(200).json({ status: 'success', data: session.charges });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل حذف الطلب', details: error.message });
+    }
+};
+
 // ==========================================
 // 3. منيو ومخزن الصالة المستقل (Lounge Menu)
 // ==========================================
@@ -459,7 +537,7 @@ export const deleteLoungeProduct = async(req, res) => {
 };
 
 // ==========================================
-// 4. مبيعات الكافيتريا المباشرة وترحيلها للشيفت
+// 4. مبيعات الكافيتريا المباشرة
 // ==========================================
 
 export const createCafeDirectOrder = async(req, res) => {
@@ -511,33 +589,40 @@ export const requestLoungeRefund = async(req, res) => {
         const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
         if (!session) return res.status(404).json({ error: 'الغرفة غير مشغولة' });
 
-        const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
         const room = await LoungeRoom.findById(roomId);
+        const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
+
+        const now = new Date();
+        let totalMins = 0;
+        session.intervals.forEach(inv => {
+            const end = inv.endTime ? new Date(inv.endTime).getTime() : now.getTime();
+            totalMins += Math.max(1, Math.ceil((end - new Date(inv.startTime).getTime()) / 60000));
+        });
+
+        const rate = (room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 25;
+        const estimatedTimeCost = Math.round((totalMins / 60) * rate);
+        const ordersCost = session.charges
+            .filter(c => c.status === 'active')
+            .reduce((s, c) => s + (c.price * (c.qty || 1)), 0);
+
+        const refundAmount = voidType === 'time' ? estimatedTimeCost : (estimatedTimeCost + ordersCost);
 
         const refund = await LoungeRefund.create({
             tenantId,
             shiftId: activeShift ? activeShift._id : null,
             roomId,
             type: voidType,
-            description: voidType === 'time' ? `تصفير وقت: ${room?.name}` : `إلغاء كامل: ${room?.name}`,
-            amount: voidType === 'time' ? 30 : 50,
+            description: voidType === 'time' ? `تصفير وقت: ${room ? room.name : 'غرفة'} (${totalMins} دقيقة)` : `إلغاء كامل: ${room ? room.name : 'غرفة'}`,
+            amount: refundAmount,
             status: 'pending'
         });
 
-        if (voidType === 'time') {
-            session.intervals = [];
-            session.timeCost = 0;
-            await session.save();
-        } else {
-            session.status = 'voided';
-            session.totalPrice = 0;
-            session.endTime = new Date();
-            await session.save();
-        }
+        session.status = 'pending_void';
+        await session.save();
 
         res.status(200).json({ status: 'success', data: refund });
     } catch (error) {
-        res.status(500).json({ error: 'فشل إرسال طلب المرتجع', details: error.message });
+        res.status(500).json({ error: 'فشل رفع طلب الإلغاء', details: error.message });
     }
 };
 
@@ -559,9 +644,32 @@ export const processLoungeRefund = async(req, res) => {
         const refund = await LoungeRefund.findOne({ _id: refundId, tenantId });
         if (!refund) return res.status(404).json({ error: 'طلب المرتجع غير موجود' });
 
-        refund.status = action === 'approve' ? 'approved' : 'rejected';
-        await refund.save();
+        const session = await LoungeSession.findOne({ tenantId, roomId: refund.roomId, status: 'pending_void' });
 
+        if (action === 'approve') {
+            refund.status = 'approved';
+            if (session) {
+                if (refund.type === 'time') {
+                    session.status = 'active';
+                    session.intervals = [{ playMode: 'single', startTime: new Date(), endTime: null }];
+                    session.timeCost = 0;
+                    await session.save();
+                } else {
+                    session.status = 'voided';
+                    session.endTime = new Date();
+                    session.totalPrice = 0;
+                    await session.save();
+                }
+            }
+        } else {
+            refund.status = 'rejected';
+            if (session) {
+                session.status = 'active';
+                await session.save();
+            }
+        }
+
+        await refund.save();
         res.status(200).json({ status: 'success', message: `تمت المعالجة بنجاح (${refund.status})` });
     } catch (error) {
         res.status(500).json({ error: 'فشل معالجة المرتجع', details: error.message });
