@@ -9,6 +9,8 @@ import Product from '../../models/Product.js';
 import PaymentProof from '../../models/PaymentProof.js';
 import RetailSale from '../retail/models/RetailSale.js';
 import RetailBranch from '../retail/models/RetailBranch.js';
+import LoungeSession from '../lounge/models/LoungeSession.js'; // ✅ استيراد موديل جلسات الصالة
+
 export const registerTenant = async(req, res) => {
     try {
         const {
@@ -46,8 +48,8 @@ export const registerTenant = async(req, res) => {
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + trialDays);
 
-        // تحديد التطبيق المختار (الافتراضي pos إن لم يُحدد)
-        const targetModule = activityType && ['pos', 'retail', 'fleet'].includes(activityType) ?
+        // ✅ شمول lounge لضمان تفعيل التجربة المجانية للنشاط الصحيح
+        const targetModule = activityType && ['pos', 'retail', 'fleet', 'lounge'].includes(activityType) ?
             activityType :
             'pos';
 
@@ -57,7 +59,8 @@ export const registerTenant = async(req, res) => {
             email: email.toLowerCase().trim(),
             phone,
             country: country || 'EG',
-            affiliateId: matchedAffiliate ? matchedAffiliate._id : null, // ✅ تم إضافة الربط
+            affiliateId: matchedAffiliate ? matchedAffiliate._id : null,
+            allowedModules: [targetModule], // ✅ ترخيص النظام المختار
             subscriptions: {
                 [targetModule]: {
                     status: 'trial',
@@ -87,13 +90,13 @@ export const registerTenant = async(req, res) => {
                 subdomain: newTenant.subdomain,
                 workspaceUrl: `https://${newTenant.subdomain}.sarh.cloud`,
                 activeModule: targetModule,
-                expiresAt: expiresAt, // ✅ استخدام المتغير مباشرة لتفادي خطأ undefined
+                expiresAt: expiresAt,
                 referredBy: matchedAffiliate ? matchedAffiliate.fullName : null
             }
         });
 
     } catch (error) {
-        console.log(error);
+        console.error('Register Tenant Error:', error);
         res.status(500).json({ error: 'فشل في إتمام عملية التسجيل، يرجى المحاولة لاحقاً', details: error.message });
     }
 };
@@ -124,6 +127,7 @@ export const checkSubdomainAvailability = async(req, res) => {
         res.status(500).json({ error: 'فشل في فحص النطاق', details: error.message });
     }
 };
+
 export const getDashboardOverview = async(req, res) => {
     try {
         let tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
@@ -153,10 +157,11 @@ export const getDashboardOverview = async(req, res) => {
         const startOfDay = new Date();
         startOfDay.setHours(0, 0, 0, 0);
 
-        // 1. مبيعات وفواتير اليوم المجمعة (POS + Retail)
-        const [posTodayOrders, retailTodaySales] = await Promise.all([
+        // 1. مبيعات وفواتير وجلسات اليوم المجمعة من كافة الأنظمة (POS + Retail + Lounge)
+        const [posTodayOrders, retailTodaySales, loungeTodaySessions] = await Promise.all([
             Order.find({ tenantId, createdAt: { $gte: startOfDay } }),
-            RetailSale.find({ tenantId, createdAt: { $gte: startOfDay } }).catch(() => [])
+            RetailSale.find({ tenantId, createdAt: { $gte: startOfDay } }).catch(() => []),
+            LoungeSession.find({ tenantId, status: 'closed', endTime: { $gte: startOfDay } }).catch(() => [])
         ]);
 
         const posRevenue = posTodayOrders.reduce((acc, order) => {
@@ -168,17 +173,14 @@ export const getDashboardOverview = async(req, res) => {
             return acc + (sale.grandTotal || 0);
         }, 0);
 
-        const loungeTodaySessions = await LoungeSession.find({
-            tenantId,
-            status: 'closed',
-            endTime: { $gte: startOfDay }
-        }).catch(() => []);
-        const loungeRevenue = loungeTodaySessions.reduce((sum, s) => sum + (s.totalPrice || 0), 0);
+        const loungeRevenue = loungeTodaySessions.reduce((sum, s) => {
+            return sum + (s.totalPrice || 0);
+        }, 0);
 
         const totalRevenueToday = Number((posRevenue + retailRevenue + loungeRevenue).toFixed(2));
         const totalOrdersToday = posTodayOrders.length + retailTodaySales.length + loungeTodaySessions.length;
 
-        // 2. حالة الشيفت المفتوح
+        // 2. حالة الشيفت المفتوح (POS)
         const activeShift = await Shift.findOne({ tenantId, status: 'open' });
         let shiftAlert = null;
         if (activeShift) {

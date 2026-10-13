@@ -67,11 +67,15 @@ export const register = async(req, res) => {
 
         const initialSubscriptions = {
             pos: { status: 'inactive', plan: 'none' },
+            lounge: { status: 'inactive', plan: 'none' },
             retail: { status: 'inactive', plan: 'none' },
             fleet: { status: 'inactive', plan: 'none' }
         };
 
-        const targetApp = activityType === 'retail' ? 'retail' : 'pos';
+        // تحديد النظام المستهدف بالتجربة المجانية بدقة
+        const validModules = ['pos', 'retail', 'fleet', 'lounge'];
+        const targetApp = validModules.includes(activityType) ? activityType : 'pos';
+
         initialSubscriptions[targetApp] = {
             status: 'trial',
             plan: 'trial',
@@ -83,6 +87,7 @@ export const register = async(req, res) => {
             subdomain: cleanSubdomain,
             phone: phone || '',
             email: email || '',
+            allowedModules: [targetApp], // منح ترخيص النظام المختار فوراً
             subscriptions: initialSubscriptions,
             subscription: {
                 status: 'trial',

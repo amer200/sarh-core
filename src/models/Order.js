@@ -11,7 +11,7 @@ const OrderItemSchema = new mongoose.Schema({
     unitPrice: { type: Number, required: true },
     costPrice: { type: Number, default: 0 },
     quantity: { type: Number, required: true },
-    returnedQuantity: { type: Number, default: 0 }, // ✅ الحقل الأساسي لتتبع المرتجعات
+    returnedQuantity: { type: Number, default: 0 },
     totalPrice: { type: Number, required: true }
 });
 
@@ -29,8 +29,7 @@ const OrderSchema = new mongoose.Schema({
     },
     invoiceNumber: {
         type: String,
-        required: true,
-        unique: true
+        required: true
     },
     items: [OrderItemSchema],
     financials: {
@@ -59,5 +58,8 @@ const OrderSchema = new mongoose.Schema({
         default: Date.now
     }
 }, { timestamps: true });
+
+// فهرس مركب يضمن فرادة رقم الفاتورة لكل منشأة على حدة
+OrderSchema.index({ tenantId: 1, invoiceNumber: 1 }, { unique: true });
 
 export default mongoose.models.Order || mongoose.model('Order', OrderSchema);
