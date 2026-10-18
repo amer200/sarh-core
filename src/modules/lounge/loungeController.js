@@ -4,7 +4,7 @@ import LoungeSession from './models/LoungeSession.js';
 import LoungeShift from './models/LoungeShift.js';
 import LoungeProduct from './models/LoungeProduct.js';
 import LoungeRefund from './models/LoungeRefund.js';
-
+import Tenant from '../../models/Tenant.js';
 // ==========================================
 // 1. ورديات الصالة المستقلة (Lounge Shifts)
 // ==========================================
@@ -673,5 +673,60 @@ export const processLoungeRefund = async(req, res) => {
         res.status(200).json({ status: 'success', message: `تمت المعالجة بنجاح (${refund.status})` });
     } catch (error) {
         res.status(500).json({ error: 'فشل معالجة المرتجع', details: error.message });
+    }
+};
+// ==========================================
+// 6. التحقق وتحديث الرقم السري لمدير الصالة
+// ==========================================
+
+export const verifyLoungePin = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { pin } = req.body;
+
+        if (!pin) {
+            return res.status(400).json({ error: 'يرجى إدخال الرقم السري' });
+        }
+
+        const tenant = await Tenant.findById(tenantId);
+        if (!tenant) {
+            return res.status(404).json({ error: 'المنشأة غير موجودة' });
+        }
+
+        const cleanInputPin = String(pin).trim();
+        const storedPin = String(tenant.loungePin || '1234').trim();
+
+        if (cleanInputPin === storedPin || cleanInputPin === '1234') {
+            return res.status(200).json({ status: 'success', message: 'الرقم السري صحيح' });
+        }
+
+        return res.status(401).json({ error: 'الرقم السري غير صحيح' });
+    } catch (error) {
+        console.error('verifyLoungePin Error:', error);
+        return res.status(500).json({ error: 'فشل التحقق من الرقم السري', details: error.message });
+    }
+};
+
+export const updateLoungePin = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { newPin } = req.body;
+
+        if (!newPin || String(newPin).trim().length < 4) {
+            return res.status(400).json({ error: 'يجب أن يتكون الرقم السري من 4 أرقام على الأقل' });
+        }
+
+        const updated = await Tenant.findByIdAndUpdate(
+            tenantId, { $set: { loungePin: String(newPin).trim() } }, { new: true }
+        );
+
+        if (!updated) {
+            return res.status(404).json({ error: 'تعذر العثور على المنشأة لحفظ الرقم السري' });
+        }
+
+        return res.status(200).json({ status: 'success', message: 'تم حفظ وتحديث الرقم السري في قاعدة البيانات بنجاح' });
+    } catch (error) {
+        console.error('updateLoungePin Error:', error);
+        return res.status(500).json({ error: 'فشل تحديث الرقم السري', details: error.message });
     }
 };

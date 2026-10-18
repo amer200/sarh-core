@@ -19,7 +19,9 @@ import {
     saveLoungeRoom,
     deleteLoungeRoom,
     removeChargeFromSession,
-    getLoungeShiftsHistory
+    getLoungeShiftsHistory,
+    verifyLoungePin,
+    updateLoungePin
 } from './loungeController.js';
 import { protect } from '../../middlewares/auth.js';
 
@@ -52,5 +54,9 @@ router.post('/direct-order', createCafeDirectOrder);
 router.post('/refunds/request', requestLoungeRefund);
 router.get('/refunds/pending', getPendingLoungeRefunds);
 router.post('/refunds/process', processLoungeRefund);
+
+// مسارات إدارة أمان الـ PIN
+router.post('/verify-pin', verifyLoungePin);
+router.patch('/update-pin', updateLoungePin);
 
 export default router;

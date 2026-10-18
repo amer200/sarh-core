@@ -76,9 +76,13 @@ const tenantSchema = new mongoose.Schema({
         type: [String],
         default: ['pos']
     },
+    loungePin: {
+        type: String,
+        default: '1234',
+        trim: true
+    },
     maxBranches: { type: Number, default: 1 },
     maxCashiers: { type: Number, default: 1 },
-
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 
