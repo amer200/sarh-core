@@ -239,8 +239,9 @@ export const toggleRoomSession = async(req, res) => {
         const now = new Date();
 
         if (activeSession) {
+            // فك أي جلسة كانت معلقة من قبل تلقائياً لتستجيب للمحاسبة
             if (activeSession.status === 'pending_void') {
-                return res.status(400).json({ error: 'الغرفة بانتظار موافقة الإلغاء' });
+                activeSession.status = 'active';
             }
 
             const lastInterval = activeSession.intervals[activeSession.intervals.length - 1];
@@ -586,7 +587,11 @@ export const requestLoungeRefund = async(req, res) => {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id);
         const { roomId, voidType } = req.body;
 
-        const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
+        const session = await LoungeSession.findOne({
+            tenantId,
+            roomId,
+            status: { $in: ['active', 'pending_void'] }
+        });
         if (!session) return res.status(404).json({ error: 'الغرفة غير مشغولة' });
 
         const room = await LoungeRoom.findById(roomId);
@@ -599,33 +604,107 @@ export const requestLoungeRefund = async(req, res) => {
             totalMins += Math.max(1, Math.ceil((end - new Date(inv.startTime).getTime()) / 60000));
         });
 
+        // احتساب القيمة التقديرية للوقت الملغي لتوثيقها للإدارة
         const rate = (room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 25;
         const estimatedTimeCost = Math.round((totalMins / 60) * rate);
-        const ordersCost = session.charges
-            .filter(c => c.status === 'active')
-            .reduce((s, c) => s + (c.price * (c.qty || 1)), 0);
 
-        const refundAmount = voidType === 'time' ? estimatedTimeCost : (estimatedTimeCost + ordersCost);
+        // حساب تكلفة الطلبات النشطة
+        const activeCharges = session.charges.filter(c => c.status === 'active');
+        const ordersCost = activeCharges.reduce((s, c) => s + (c.price * (c.qty || 1)), 0);
 
-        const refund = await LoungeRefund.create({
-            tenantId,
-            shiftId: activeShift ? activeShift._id : null,
-            roomId,
-            type: voidType,
-            description: voidType === 'time' ? `تصفير وقت: ${room ? room.name : 'غرفة'} (${totalMins} دقيقة)` : `إلغاء كامل: ${room ? room.name : 'غرفة'}`,
-            amount: refundAmount,
-            status: 'pending'
-        });
+        // ==========================================
+        // السيناريو (ب): تصفير الوقت مع محاسبة الطلبات إن وجدت
+        // ==========================================
+        if (voidType === 'time') {
+            // 1. تسجيل إشعار تصفير الوقت للإدارة
+            const refund = await LoungeRefund.create({
+                tenantId,
+                shiftId: activeShift ? activeShift._id : null,
+                roomId,
+                type: 'time',
+                description: `إعفاء وتصفير وقت: ${room ? room.name : 'غرفة'} (${totalMins} دقيقة)`,
+                amount: estimatedTimeCost,
+                status: 'pending'
+            });
 
-        session.status = 'pending_void';
-        await session.save();
+            // 2. إغلاق الجلسة فوراً لتصبح الغرفة متاحة (خضراء)
+            session.status = 'closed';
+            session.endTime = now;
+            session.timeCost = 0; // وقت مجاني
+            session.ordersCost = ordersCost;
+            session.totalPrice = ordersCost; // المطلوب فقط قيمة المشروبات
+            await session.save();
 
-        res.status(200).json({ status: 'success', data: refund });
+            // 3. ترحيل قيمة المشروبات إلى الوردية المفتوحة
+            if (activeShift && ordersCost > 0) {
+                activeShift.ordersSales = (activeShift.ordersSales || 0) + ordersCost;
+                activeShift.totalSales = (activeShift.totalSales || 0) + ordersCost;
+                activeShift.expectedCash = (activeShift.expectedCash || 0) + ordersCost;
+                await activeShift.save();
+            }
+
+            // 4. بناء كائن الفاتورة لإرساله للفرونت إند فوراً
+            const billData = {
+                roomName: room ? room.name : 'غرفة',
+                actualMinutes: totalMins,
+                billedMinutes: 0,
+                timeCost: 0,
+                ordersCost,
+                total: ordersCost,
+                intervalsDetails: [{ mode: 'وقت مصفر (إعفاء إداري)', billedMins: 0, cost: 0 }],
+                chargesDetails: activeCharges
+            };
+
+            return res.status(200).json({
+                status: 'success',
+                message: 'تم تصفير وقت اللعب وإنهاء الجلسة بنجاح',
+                data: refund,
+                bill: billData
+            });
+
+            // ==========================================
+            // الإلغاء الكامل للغرفة (مسح الوقت والطلبات ورد المخزن)
+            // ==========================================
+        } else if (voidType === 'all') {
+            for (const charge of session.charges) {
+                if (charge.status === 'active' && charge.productId) {
+                    const prod = await LoungeProduct.findOne({ _id: charge.productId, tenantId });
+                    if (prod && prod.isCountable) {
+                        prod.stock += (charge.qty || 1);
+                        await prod.save();
+                    }
+                }
+                charge.status = 'refunded';
+            }
+
+            const refund = await LoungeRefund.create({
+                tenantId,
+                shiftId: activeShift ? activeShift._id : null,
+                roomId,
+                type: 'all',
+                description: `إلغاء كامل للغرفة: ${room ? room.name : 'غرفة'} مع استرجاع المخزن`,
+                amount: estimatedTimeCost + ordersCost,
+                status: 'pending'
+            });
+
+            session.status = 'voided';
+            session.endTime = now;
+            session.totalPrice = 0;
+            session.timeCost = 0;
+            session.ordersCost = 0;
+            await session.save();
+
+            return res.status(200).json({
+                status: 'success',
+                message: 'تم إلغاء الغرفة بالكامل واسترجاع المخزون',
+                data: refund,
+                bill: null
+            });
+        }
     } catch (error) {
-        res.status(500).json({ error: 'فشل رفع طلب الإلغاء', details: error.message });
+        res.status(500).json({ error: 'فشل معالجة طلب المرتجع', details: error.message });
     }
 };
-
 export const getPendingLoungeRefunds = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id);
@@ -644,33 +723,13 @@ export const processLoungeRefund = async(req, res) => {
         const refund = await LoungeRefund.findOne({ _id: refundId, tenantId });
         if (!refund) return res.status(404).json({ error: 'طلب المرتجع غير موجود' });
 
-        const session = await LoungeSession.findOne({ tenantId, roomId: refund.roomId, status: 'pending_void' });
-
-        if (action === 'approve') {
-            refund.status = 'approved';
-            if (session) {
-                if (refund.type === 'time') {
-                    session.status = 'active';
-                    session.intervals = [{ playMode: 'single', startTime: new Date(), endTime: null }];
-                    session.timeCost = 0;
-                    await session.save();
-                } else {
-                    session.status = 'voided';
-                    session.endTime = new Date();
-                    session.totalPrice = 0;
-                    await session.save();
-                }
-            }
-        } else {
-            refund.status = 'rejected';
-            if (session) {
-                session.status = 'active';
-                await session.save();
-            }
-        }
-
+        refund.status = action === 'approve' ? 'approved' : 'rejected';
         await refund.save();
-        res.status(200).json({ status: 'success', message: `تمت المعالجة بنجاح (${refund.status})` });
+
+        res.status(200).json({
+            status: 'success',
+            message: action === 'approve' ? 'تم اعتماد الإعفاء/المرتجع إدارياً' : 'تم رفض طلب المرتجع'
+        });
     } catch (error) {
         res.status(500).json({ error: 'فشل معالجة المرتجع', details: error.message });
     }
