@@ -317,6 +317,8 @@ export const toggleRoomSession = async(req, res) => {
             activeSession.totalPrice = finalTotal;
             await activeSession.save();
 
+            // ⬅️ أضف هذا السطر هنا لتنظيف أي جلسات أخرى عالقة أو مكررة لنفس الغرفة فوراً
+            await LoungeSession.updateMany({ tenantId, roomId, _id: { $ne: activeSession._id }, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: now } });
             const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
             if (activeShift) {
                 activeShift.timeSales = (activeShift.timeSales || 0) + Math.round(timeCost);
@@ -342,6 +344,15 @@ export const toggleRoomSession = async(req, res) => {
             });
 
         } else {
+            const existingActive = await LoungeSession.findOne({
+                tenantId,
+                roomId,
+                status: { $in: ['active', 'pending_void'] }
+            });
+
+            if (existingActive) {
+                return res.status(409).json({ error: 'الغرفة مشغولة بالفعل بجلسة نشطة!' });
+            }
             const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
             const newSession = await LoungeSession.create({
                 tenantId,
@@ -583,10 +594,15 @@ export const createCafeDirectOrder = async(req, res) => {
 
 export const requestLoungeRefund = async(req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         const { roomId, voidType } = req.body;
 
-        const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
+        // البحث عن الجلسة سواء كانت active أو pending_void لفك أي تعليق
+        const session = await LoungeSession.findOne({
+            tenantId,
+            roomId,
+            status: { $in: ['active', 'pending_void'] }
+        });
         if (!session) return res.status(404).json({ error: 'الغرفة غير مشغولة' });
 
         const room = await LoungeRoom.findById(roomId);
@@ -594,38 +610,121 @@ export const requestLoungeRefund = async(req, res) => {
 
         const now = new Date();
         let totalMins = 0;
-        session.intervals.forEach(inv => {
-            const end = inv.endTime ? new Date(inv.endTime).getTime() : now.getTime();
-            totalMins += Math.max(1, Math.ceil((end - new Date(inv.startTime).getTime()) / 60000));
-        });
+        if (session.intervals && session.intervals.length > 0) {
+            session.intervals.forEach(inv => {
+                const start = inv.startTime ? new Date(inv.startTime).getTime() : now.getTime();
+                const end = inv.endTime ? new Date(inv.endTime).getTime() : now.getTime();
+                totalMins += Math.max(1, Math.ceil((end - start) / 60000));
+            });
+        } else if (session.startTime) {
+            totalMins = Math.max(1, Math.ceil((now.getTime() - new Date(session.startTime).getTime()) / 60000));
+        }
 
+        // احتساب القيمة التقديرية للوقت لتوثيقها للإدارة
         const rate = (room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 25;
         const estimatedTimeCost = Math.round((totalMins / 60) * rate);
-        const ordersCost = session.charges
-            .filter(c => c.status === 'active')
-            .reduce((s, c) => s + (c.price * (c.qty || 1)), 0);
 
-        const refundAmount = voidType === 'time' ? estimatedTimeCost : (estimatedTimeCost + ordersCost);
+        // حصر الطلبات النشطة وتكلفتها
+        const activeCharges = (session.charges || []).filter(c => c.status === 'active');
+        const ordersCost = activeCharges.reduce((s, c) => s + (c.price * (c.qty || 1)), 0);
 
-        const refund = await LoungeRefund.create({
-            tenantId,
-            shiftId: activeShift ? activeShift._id : null,
-            roomId,
-            type: voidType,
-            description: voidType === 'time' ? `تصفير وقت: ${room ? room.name : 'غرفة'} (${totalMins} دقيقة)` : `إلغاء كامل: ${room ? room.name : 'غرفة'}`,
-            amount: refundAmount,
-            status: 'pending'
-        });
+        // =========================================================================
+        // السيناريو (ب): تصفير الوقت مع إنهاء الجلسة وإتاحة الغرفة ومحاسبة المشاريب
+        // =========================================================================
+        if (voidType === 'time') {
+            // 1. تسجيل إشعار تصفير الوقت للإدارة لمراجعته
+            const refund = await LoungeRefund.create({
+                tenantId,
+                shiftId: activeShift ? activeShift._id : null,
+                roomId,
+                type: 'time',
+                description: `إعفاء وتصفير وقت: ${room ? room.name : 'غرفة'} (${totalMins} دقيقة)`,
+                amount: estimatedTimeCost,
+                status: 'pending'
+            });
 
-        session.status = 'pending_void';
-        await session.save();
+            // 2. إغلاق الجلسة الحالية فوراً لتصبح الغرفة متاحة (خضراء)
+            session.status = 'closed';
+            session.endTime = now;
+            session.timeCost = 0; // تصفير تكلفة الوقت بالكامل
+            session.ordersCost = ordersCost;
+            session.totalPrice = ordersCost; // المطلوب فقط قيمة المشروبات
+            await session.save();
 
-        res.status(200).json({ status: 'success', data: refund });
+            // 3. تنظيف أي جلسات يتيمة موازية لنفس الغرفة في قاعدة البيانات
+            await LoungeSession.updateMany({ tenantId, roomId, _id: { $ne: session._id }, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: now } });
+
+            // 4. ترحيل مبيعات المشروبات للوردية المفتوحة فوراً
+            if (activeShift && ordersCost > 0) {
+                activeShift.ordersSales = (activeShift.ordersSales || 0) + ordersCost;
+                activeShift.totalSales = (activeShift.totalSales || 0) + ordersCost;
+                activeShift.expectedCash = (activeShift.expectedCash || 0) + ordersCost;
+                await activeShift.save();
+            }
+
+            // 5. بناء كائن الفاتورة لإرساله للواجهة لطباعته وتحصيله
+            const billData = {
+                roomName: room ? room.name : 'غرفة',
+                actualMinutes: totalMins,
+                billedMinutes: 0,
+                timeCost: 0,
+                ordersCost,
+                total: ordersCost,
+                intervalsDetails: [{ mode: 'وقت مصفر (إعفاء إداري)', billedMins: 0, cost: 0 }],
+                chargesDetails: activeCharges
+            };
+
+            return res.status(200).json({
+                status: 'success',
+                message: 'تم تصفير وقت اللعب وإنهاء الجلسة وإتاحة الغرفة بنجاح',
+                data: refund,
+                bill: billData
+            });
+
+            // =========================================================================
+            // الإلغاء الكامل للغرفة (مسح الوقت والمشاريب واسترجاع المخزون)
+            // =========================================================================
+        } else if (voidType === 'all') {
+            // 1. إعادة المنتجات للمخزن وتحديث حالة الأصناف
+            for (const charge of session.charges || []) {
+                if (charge.status === 'active' && charge.productId) {
+                    const prod = await LoungeProduct.findOne({ _id: charge.productId, tenantId });
+                    if (prod && prod.isCountable) {
+                        prod.stock += (charge.qty || 1);
+                        await prod.save();
+                    }
+                }
+                charge.status = 'refunded';
+            }
+
+            // 2. تسجيل إشعار الإلغاء الكامل للإدارة
+            const refund = await LoungeRefund.create({
+                tenantId,
+                shiftId: activeShift ? activeShift._id : null,
+                roomId,
+                type: 'all',
+                description: `إلغاء كامل للغرفة: ${room ? room.name : 'غرفة'} مع استرجاع المخزن`,
+                amount: estimatedTimeCost + ordersCost,
+                status: 'pending'
+            });
+
+            // 3. إغلاق وإلغاء كافة الجلسات النشطة أو المعلقة لنفس الغرفة دفعة واحدة
+            await LoungeSession.updateMany({ tenantId, roomId, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: now, totalPrice: 0, timeCost: 0, ordersCost: 0 } });
+
+            return res.status(200).json({
+                status: 'success',
+                message: 'تم إلغاء الغرفة بالكامل واسترجاع المخزون وإتاحة الغرفة فوراً',
+                data: refund,
+                bill: null
+            });
+        }
+
+        return res.status(400).json({ error: 'نوع العملية غير صالح' });
+
     } catch (error) {
-        res.status(500).json({ error: 'فشل رفع طلب الإلغاء', details: error.message });
+        res.status(500).json({ error: 'فشل معالجة طلب المرتجع', details: error.message });
     }
 };
-
 export const getPendingLoungeRefunds = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id);
@@ -728,5 +827,20 @@ export const updateLoungePin = async(req, res) => {
     } catch (error) {
         console.error('updateLoungePin Error:', error);
         return res.status(500).json({ error: 'فشل تحديث الرقم السري', details: error.message });
+    }
+};
+// دالة تفريغ وتحرير الغرفة القسري (طوارئ الصالة)
+export const forceReleaseRoom = async(req, res) => {
+    try {
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const { roomId } = req.body;
+
+        if (!roomId) return res.status(400).json({ error: 'معرّف الغرفة مطلوب' });
+
+        await LoungeSession.updateMany({ tenantId, roomId, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: new Date() } });
+
+        res.status(200).json({ status: 'success', message: 'تم إفراغ الغرفة وفك التعليق بنجاح' });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل تفريغ الغرفة', details: error.message });
     }
 };
