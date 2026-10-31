@@ -21,7 +21,8 @@ import {
     removeChargeFromSession,
     getLoungeShiftsHistory,
     verifyLoungePin,
-    updateLoungePin
+    updateLoungePin,
+    forceReleaseRoom
 } from './loungeController.js';
 import { protect } from '../../middlewares/auth.js';
 
@@ -37,6 +38,7 @@ router.post('/switch-mode', switchSessionMode);
 router.post('/charges', addChargeToSession);
 router.get('/rooms/:roomId/charges', getSessionCharges);
 router.delete('/charges/:roomId/:chargeId', removeChargeFromSession);
+router.post('/force-release', forceReleaseRoom);
 
 // الورديات والتقارير
 router.post('/shifts/open', openLoungeShift);

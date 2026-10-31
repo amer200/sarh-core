@@ -55,6 +55,9 @@ const loungeSessionSchema = new mongoose.Schema({
     totalPrice: { type: Number, default: 0 }
 }, { timestamps: true });
 
-loungeSessionSchema.index({ tenantId: 1, roomId: 1, status: 1 });
+loungeSessionSchema.index({ tenantId: 1, roomId: 1 }, {
+    unique: true,
+    partialFilterExpression: { status: { $in: ['active', 'pending_void'] } }
+});
 
 export default mongoose.model('LoungeSession', loungeSessionSchema);
