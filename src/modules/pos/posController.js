@@ -9,24 +9,36 @@ export const createSaleOrder = async(req, res) => {
     try {
         const tenant = req.tenant;
         const tenantId = tenant._id;
-        const { items, paymentMethod = 'cash', paidAmount = 0, discount = 0, customer, cashierName } = req.body;
+        const {
+            items,
+            orderType = 'takeaway', // 'takeaway' | 'dine_in' | 'delivery'
+            tableId,
+            tableNumber,
+            deliveryInfo,
+            paymentMethod = 'cash',
+            paidAmount = 0,
+            discount = 0,
+            customer,
+            cashierName,
+            isHold = false // لو true يُحفظ كطلب معلق (صالة أو دليفري)
+        } = req.body;
 
         if (!items || items.length === 0) {
-            return res.status(400).json({ error: 'سلة المشتريات فارغة' });
+            return res.status(400).json({ error: 'سلة الطلب فارغة' });
         }
 
         const activeShift = await Shift.findOne({ tenantId, status: 'open' });
         if (!activeShift) {
-            return res.status(400).json({ error: 'لا يمكن إتمام البيع، يجب فتح شيفت كاشير أولاً' });
+            return res.status(400).json({ error: 'يجب فتح وردية كاشير أولاً' });
         }
 
         let subtotal = 0;
         let totalTax = 0;
         const orderItems = [];
-        const deductedProducts = []; // لتتبع الأصناف المخصومة في حال احتجنا لعمل Rollback
+        const deductedProducts = [];
 
+        // 1. الخصم الذري للمخزون
         for (const item of items) {
-            // الخصم الذري المباشر على مستوى قاعدة البيانات لمنع Race Condition
             const updatedProduct = await Product.findOneAndUpdate({
                 _id: item.productId,
                 tenantId,
@@ -36,17 +48,14 @@ export const createSaleOrder = async(req, res) => {
             }, { new: true });
 
             if (!updatedProduct) {
-                // التراجع عن خصم الأصناف السابقة فورياً
                 for (const rollback of deductedProducts) {
                     await Product.findByIdAndUpdate(rollback.id, {
                         $inc: { stockQuantity: rollback.qty }
                     });
                 }
-
-                const checkProduct = await Product.findById(item.productId);
-                const currentStock = checkProduct ? checkProduct.stockQuantity : 0;
+                const checkProd = await Product.findById(item.productId);
                 return res.status(400).json({
-                    error: `فشلت العملية: الكمية المتوفرة من [${checkProduct ? checkProduct.name : 'الصنف'}] هي (${currentStock}) فقط!`
+                    error: `الرصيد غير كافٍ للصنف [${checkProd ? checkProd.name : 'منتج'}]`
                 });
             }
 
@@ -65,75 +74,89 @@ export const createSaleOrder = async(req, res) => {
                 unitPrice: updatedProduct.sellingPrice,
                 costPrice: updatedProduct.costPrice || 0,
                 quantity: item.quantity,
+                notes: item.notes || '',
                 totalPrice: itemTotal
             });
         }
 
+        const deliveryFee = (orderType === 'delivery' && deliveryInfo && deliveryInfo.deliveryFee) ?
+            Number(deliveryInfo.deliveryFee) : 0;
         const netSubtotal = subtotal - (Number(discount) || 0);
-        const finalTotal = Number((netSubtotal + totalTax).toFixed(2));
-        const paid = Number(paidAmount) || finalTotal;
-        const change = paid > finalTotal ? Number((paid - finalTotal).toFixed(2)) : 0;
+        const finalTotal = Number((netSubtotal + totalTax + deliveryFee).toFixed(2));
+
         const invoiceNumber = `POS-${Date.now().toString().slice(-6)}`;
         const invoiceDate = new Date();
 
-        // تشفير ZATCA TLV
-        const zatcaTlvString = generateZatcaTlvBase64({
-            sellerName: tenant.name || 'مؤسسة صَرْح',
-            vatNumber: tenant.vatNumber || '300000000000003',
-            invoiceTimestamp: invoiceDate,
-            totalAmount: finalTotal,
-            taxAmount: totalTax
-        });
+        // 2. تحديد ما إذا كان الطلب سيدفع فوراً أم سيبقى مفتوحاً
+        const isPaidNow = !isHold && (orderType === 'takeaway' || paidAmount >= finalTotal);
 
         const order = await Order.create({
             tenantId,
             shiftId: activeShift._id,
             invoiceNumber,
+            orderType,
+            orderStatus: isPaidNow ? 'completed' : 'open',
+            tableId: orderType === 'dine_in' ? tableId : null,
+            tableNumber: orderType === 'dine_in' ? tableNumber : '',
+            deliveryInfo: orderType === 'delivery' ? deliveryInfo : undefined,
             createdAt: invoiceDate,
             items: orderItems,
             financials: {
                 subtotal: netSubtotal,
                 taxAmount: Number(totalTax.toFixed(2)),
                 discount: Number(discount) || 0,
+                deliveryFee,
                 totalAmount: finalTotal,
-                paymentMethod,
-                paidCash: paymentMethod === 'cash' ? paid : 0,
-                paidCard: paymentMethod === 'card' ? finalTotal : 0,
-                changeGiven: change
+                paymentMethod: isPaidNow ? paymentMethod : 'unpaid',
+                paidCash: (isPaidNow && paymentMethod === 'cash') ? (Number(paidAmount) || finalTotal) : 0,
+                paidCard: (isPaidNow && paymentMethod === 'card') ? finalTotal : 0,
+                changeGiven: (isPaidNow && paymentMethod === 'cash' && Number(paidAmount) > finalTotal) ? Number((paidAmount - finalTotal).toFixed(2)) : 0
             },
             customer: customer || { name: 'عميل نقدي' },
-            cashierName: cashierName || activeShift.cashierName
+            cashierName: cashierName || activeShift.cashierName,
+            settledAt: isPaidNow ? invoiceDate : null
         });
 
-        if (paymentMethod === 'cash') {
-            activeShift.cashSales += finalTotal;
-            activeShift.expectedCash += finalTotal;
-        } else if (paymentMethod === 'card') {
-            activeShift.cardSales += finalTotal;
+        // 3. تحديث حالة الطاولة إذا كان الطلب صالة
+        if (orderType === 'dine_in' && tableId) {
+            await RestaurantTable.findByIdAndUpdate(tableId, {
+                status: isPaidNow ? 'available' : 'occupied',
+                activeOrderId: isPaidNow ? null : order._id,
+                openedAt: isPaidNow ? null : invoiceDate
+            });
         }
-        await activeShift.save();
+
+        // 4. ترحيل النقدية للوردية فقط إذا تم السداد الفعلي
+        if (isPaidNow) {
+            if (paymentMethod === 'cash') {
+                activeShift.cashSales += finalTotal;
+                activeShift.expectedCash += finalTotal;
+            } else if (paymentMethod === 'card') {
+                activeShift.cardSales += finalTotal;
+            }
+            await activeShift.save();
+        }
 
         const orderData = order.toObject();
-        orderData.zatcaQr = zatcaTlvString;
-        orderData.tenantInfo = {
-            name: tenant.name,
-            vatNumber: tenant.vatNumber,
-            commercialRegister: tenant.commercialRegister,
-            phone: tenant.phone,
-            address: tenant.address,
-            receiptFooter: tenant.receiptFooter,
-            currency: tenant.currency || 'ج.م'
-        };
+        // تشفير الـ ZATCA QR فقط عند إتمام الفاتورة
+        if (isPaidNow) {
+            orderData.zatcaQr = generateZatcaTlvBase64({
+                sellerName: tenant.name || 'مؤسسة صَرْح',
+                vatNumber: tenant.vatNumber || '300000000000003',
+                invoiceTimestamp: invoiceDate,
+                totalAmount: finalTotal,
+                taxAmount: totalTax
+            });
+        }
 
         res.status(201).json({
             status: 'success',
-            message: 'تم إصدار الفاتورة وتحديث المخزون بنجاح',
+            message: isPaidNow ? 'تم إصدار الفاتورة والمحاسبة بنجاح' : 'تم تعليق الطلب وإرساله للمطبخ',
             data: orderData
         });
 
     } catch (error) {
-        console.error('POS Sale Error:', error);
-        res.status(500).json({ error: 'فشل في إتمام عملية البيع', details: error.message });
+        res.status(500).json({ error: 'فشل معالجة الطلب', details: error.message });
     }
 };
 // جلب فواتير وتقارير المبيعات
@@ -407,5 +430,61 @@ export const processReturnOrder = async(req, res) => {
         });
     } catch (error) {
         res.status(500).json({ error: 'فشل في معالجة المرتجع', details: error.message });
+    }
+};
+
+export const settlePendingOrder = async(req, res) => {
+    try {
+        const tenantId = req.tenant._id;
+        const { orderId, paymentMethod = 'cash', paidAmount } = req.body;
+
+        const order = await Order.findOne({ _id: orderId, tenantId, orderStatus: 'open' });
+        if (!order) return res.status(404).json({ error: 'الطلب غير موجود أو تمت محاسبته مسبقاً' });
+
+        const activeShift = await Shift.findOne({ tenantId, status: 'open' });
+        if (!activeShift) return res.status(400).json({ error: 'يجب فتح وردية كاشير أولاً لتحصيل الحساب' });
+
+        const finalTotal = order.financials.totalAmount;
+        const paid = Number(paidAmount) || finalTotal;
+
+        order.orderStatus = 'completed';
+        order.financials.paymentMethod = paymentMethod;
+        order.financials.paidCash = paymentMethod === 'cash' ? paid : 0;
+        order.financials.paidCard = paymentMethod === 'card' ? finalTotal : 0;
+        order.financials.changeGiven = (paymentMethod === 'cash' && paid > finalTotal) ? Number((paid - finalTotal).toFixed(2)) : 0;
+        order.settledAt = new Date();
+        await order.save();
+
+        // تحرير الطاولة إن وُجدت
+        if (order.tableId) {
+            await RestaurantTable.findByIdAndUpdate(order.tableId, {
+                status: 'available',
+                activeOrderId: null,
+                openedAt: null
+            });
+        }
+
+        // ترحيل النقدية للوردية
+        if (paymentMethod === 'cash') {
+            activeShift.cashSales += finalTotal;
+            activeShift.expectedCash += finalTotal;
+        } else {
+            activeShift.cardSales += finalTotal;
+        }
+        await activeShift.save();
+
+        // توليد الـ QR للفاتورة بعد السداد
+        const orderData = order.toObject();
+        orderData.zatcaQr = generateZatcaTlvBase64({
+            sellerName: req.tenant.name || 'مؤسسة صَرْح',
+            vatNumber: req.tenant.vatNumber || '300000000000003',
+            invoiceTimestamp: order.settledAt,
+            totalAmount: finalTotal,
+            taxAmount: order.financials.taxAmount
+        });
+
+        res.status(200).json({ status: 'success', message: 'تم إغلاق الحساب وتحرير الطاولة', data: orderData });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل محاسبة الطلب', details: error.message });
     }
 };

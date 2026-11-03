@@ -8,7 +8,8 @@ import {
     getSalesOrders,
     getPosAnalytics,
     getInvoiceForReturn,
-    processReturnOrder
+    processReturnOrder,
+    settlePendingOrder
 } from './posController.js';
 import { getTenantSettings, updateTenantSettings } from './settingsController.js'; // ✅ استيراد متحكم الإعدادات
 
@@ -29,6 +30,7 @@ router.post('/shifts/close', closeShift);
 
 // مسارات الفواتير والتقارير
 router.post('/orders', createSaleOrder);
+router.post('/orders/settle', settlePendingOrder);
 router.get('/orders', getSalesOrders);
 router.get('/analytics', getPosAnalytics);
 
