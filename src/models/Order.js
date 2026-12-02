@@ -1,6 +1,5 @@
 // src/models/Order.js
 import mongoose from 'mongoose';
-
 const OrderItemSchema = new mongoose.Schema({
     productId: {
         type: mongoose.Schema.Types.ObjectId,
@@ -12,7 +11,11 @@ const OrderItemSchema = new mongoose.Schema({
     costPrice: { type: Number, default: 0 },
     quantity: { type: Number, required: true },
     returnedQuantity: { type: Number, default: 0 },
-    notes: { type: String, default: '' }, // ملاحظات خاصة (بدون سكر، تسوية ويل دن)
+    notes: { type: String, default: '' },
+    modifiers: [{
+        name: { type: String },
+        price: { type: Number, default: 0 }
+    }],
     totalPrice: { type: Number, required: true }
 });
 
@@ -42,7 +45,7 @@ const OrderSchema = new mongoose.Schema({
     // حالة الطلب ومسار السداد
     orderStatus: {
         type: String,
-        enum: ['open', 'kitchen', 'completed', 'partially_returned', 'fully_returned', 'cancelled'],
+        enum: ['open', 'kitchen', 'kitchen_preparing', 'ready', 'completed', 'partially_returned', 'fully_returned', 'cancelled'],
         default: 'completed',
         index: true
     },

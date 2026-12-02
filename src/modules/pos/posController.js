@@ -203,7 +203,11 @@ export const settlePendingOrder = async(req, res) => {
         const tenantId = tenant._id;
         const { orderId, paymentMethod = 'cash', paidAmount } = req.body;
 
-        const order = await Order.findOne({ _id: orderId, tenantId, orderStatus: 'open' });
+        const order = await Order.findOne({
+            _id: orderId,
+            tenantId,
+            orderStatus: { $in: ['open', 'kitchen_preparing', 'ready'] }
+        });
         if (!order) {
             return res.status(404).json({ error: 'الطلب غير موجود أو تمت محاسبته مسبقاً' });
         }
