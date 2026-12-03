@@ -222,6 +222,98 @@ export const deleteLoungeRoom = async(req, res) => {
     }
 };
 
+// دالة مساعدة موحدة لحساب تكلفة الوقت والمشاريب لأي جلسة بدقة كاملة
+const calculateSessionBilling = (session, room, now = new Date()) => {
+    if (!session.intervals || session.intervals.length === 0) {
+        session.intervals = [{
+            playMode: 'single',
+            startTime: session.startTime || now,
+            endTime: now
+        }];
+    } else {
+        const lastInterval = session.intervals[session.intervals.length - 1];
+        if (lastInterval && !lastInterval.endTime) {
+            lastInterval.endTime = now;
+        }
+    }
+
+    let totalActualMins = 0;
+    session.intervals.forEach(inv => {
+        const startMs = inv.startTime ? new Date(inv.startTime).getTime() : now.getTime();
+        const endMs = inv.endTime ? new Date(inv.endTime).getTime() : now.getTime();
+        const m = Math.max(1, Math.ceil((endMs - startMs) / 60000));
+        inv.actualMins = m;
+        totalActualMins += m;
+    });
+
+    let timeCost = 0;
+    let totalBilledMins = 0;
+    const intervalsDetails = [];
+
+    if (room && room.deviceType === 'SIM') {
+        totalBilledMins = Math.max(30, Math.ceil((totalActualMins - 5) / 30) * 30);
+        if (totalActualMins <= 5) totalBilledMins = 30;
+
+        const simRate = (room.rates && room.rates.simPrice) ? room.rates.simPrice : 60;
+        timeCost = (totalBilledMins / 60) * simRate;
+
+        intervalsDetails.push({
+            mode: 'محاكي قيادة',
+            billedMins: totalBilledMins,
+            cost: Math.round(timeCost)
+        });
+    } else {
+        totalBilledMins = 60;
+        if (totalActualMins >= 75) {
+            totalBilledMins = 60 + Math.floor((totalActualMins - 60 + 15) / 30) * 30;
+        }
+
+        session.intervals.forEach(inv => {
+            const ratio = totalActualMins > 0 ? (inv.actualMins / totalActualMins) : 0;
+            const billedForInv = Math.round(totalBilledMins * ratio);
+            let rate = 0;
+
+            if (session.consoleType === 'PS4') {
+                rate = inv.playMode === 'multi' ?
+                    ((room && room.rates && room.rates.ps4Multi) ? room.rates.ps4Multi : 30) :
+                    ((room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 20);
+            } else {
+                rate = inv.playMode === 'multi' ?
+                    ((room && room.rates && room.rates.ps5Multi) ? room.rates.ps5Multi : 50) :
+                    ((room && room.rates && room.rates.ps5Single) ? room.rates.ps5Single : 40);
+            }
+
+            const cost = ((totalBilledMins * ratio) / 60) * (rate || 0);
+            timeCost += cost;
+            inv.billedMins = billedForInv;
+            inv.cost = Math.round(cost);
+
+            intervalsDetails.push({
+                mode: inv.playMode === 'multi' ? 'Multi' : 'فردي',
+                billedMins: billedForInv,
+                cost: Math.round(cost)
+            });
+        });
+    }
+
+    const roundedTimeCost = Math.round(timeCost);
+    const activeCharges = (session.charges || []).filter(c => c.status === 'active');
+    const ordersCost = activeCharges.reduce((sum, c) => sum + (c.price * (c.qty || 1)), 0);
+    const finalTotal = roundedTimeCost + ordersCost;
+    const billedHours = Number((totalBilledMins / 60).toFixed(1));
+
+    return {
+        totalActualMins,
+        totalBilledMins,
+        billedHours,
+        timeCost: roundedTimeCost,
+        ordersCost,
+        finalTotal,
+        intervalsDetails,
+        activeCharges
+    };
+};
+
 export const toggleRoomSession = async(req, res) => {
     try {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id);
@@ -239,94 +331,29 @@ export const toggleRoomSession = async(req, res) => {
         const now = new Date();
 
         if (activeSession) {
-            // فك أي جلسة كانت معلقة من قبل تلقائياً لتستجيب للمحاسبة
             if (activeSession.status === 'pending_void') {
-                activeSession.status = 'active';
+                return res.status(400).json({ error: 'الغرفة بانتظار موافقة الإلغاء' });
             }
 
-            const lastInterval = activeSession.intervals[activeSession.intervals.length - 1];
-            if (lastInterval && !lastInterval.endTime) {
-                lastInterval.endTime = now;
-            }
-
-            let totalActualMins = 0;
-            activeSession.intervals.forEach(inv => {
-                const diffMs = (inv.endTime ? new Date(inv.endTime).getTime() : now.getTime()) - new Date(inv.startTime).getTime();
-                const m = Math.max(1, Math.ceil(diffMs / 60000));
-                inv.actualMins = m;
-                totalActualMins += m;
-            });
-
-            let timeCost = 0;
-            let totalBilledMins = 0;
-            const intervalsDetails = [];
-
-            if (room.deviceType === 'SIM') {
-                totalBilledMins = Math.max(30, Math.ceil((totalActualMins - 5) / 30) * 30);
-                if (totalActualMins <= 5) totalBilledMins = 30;
-
-                const simRate = (room && room.rates && room.rates.simPrice) ? room.rates.simPrice : 60;
-                timeCost = (totalBilledMins / 60) * simRate;
-
-                intervalsDetails.push({
-                    mode: 'محاكي قيادة',
-                    billedMins: totalBilledMins,
-                    cost: Math.round(timeCost)
-                });
-            } else {
-                totalBilledMins = 60;
-                if (totalActualMins >= 75) {
-                    totalBilledMins = 60 + Math.floor((totalActualMins - 60 + 15) / 30) * 30;
-                }
-
-                activeSession.intervals.forEach(inv => {
-                    const ratio = totalActualMins > 0 ? (inv.actualMins / totalActualMins) : 0;
-                    const billedForInv = Math.round(totalBilledMins * ratio);
-                    let rate = 0;
-
-                    if (activeSession.consoleType === 'PS4') {
-                        rate = inv.playMode === 'multi' ?
-                            ((room && room.rates && room.rates.ps4Multi) ? room.rates.ps4Multi : 30) :
-                            ((room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 20);
-                    } else {
-                        rate = inv.playMode === 'multi' ?
-                            ((room && room.rates && room.rates.ps5Multi) ? room.rates.ps5Multi : 50) :
-                            ((room && room.rates && room.rates.ps5Single) ? room.rates.ps5Single : 40);
-                    }
-
-                    const cost = ((totalBilledMins * ratio) / 60) * (rate || 0);
-                    timeCost += cost;
-                    inv.billedMins = billedForInv;
-                    inv.cost = Math.round(cost);
-
-                    intervalsDetails.push({
-                        mode: inv.playMode === 'multi' ? 'Multi' : 'فردي',
-                        billedMins: billedForInv,
-                        cost: Math.round(cost)
-                    });
-                });
-            }
-
-            const activeCharges = activeSession.charges.filter(c => c.status === 'active');
-            const ordersCost = activeCharges.reduce((sum, c) => sum + (c.price * (c.qty || 1)), 0);
-            const finalTotal = Math.round(timeCost) + ordersCost;
+            const billing = calculateSessionBilling(activeSession, room, now);
 
             activeSession.status = 'closed';
             activeSession.endTime = now;
-            activeSession.timeCost = Math.round(timeCost);
-            activeSession.ordersCost = ordersCost;
-            activeSession.totalPrice = finalTotal;
+            activeSession.timeCost = billing.timeCost;
+            activeSession.ordersCost = billing.ordersCost;
+            activeSession.totalPrice = billing.finalTotal;
             await activeSession.save();
 
-            // ⬅️ أضف هذا السطر هنا لتنظيف أي جلسات أخرى عالقة أو مكررة لنفس الغرفة فوراً
+            // تنظيف أي جلسات أخرى عالقة أو مكررة لنفس الغرفة فوراً
             await LoungeSession.updateMany({ tenantId, roomId, _id: { $ne: activeSession._id }, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: now } });
+
             const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
             if (activeShift) {
-                activeShift.timeSales = (activeShift.timeSales || 0) + Math.round(timeCost);
-                activeShift.ordersSales = (activeShift.ordersSales || 0) + ordersCost;
-                activeShift.totalSales = (activeShift.totalSales || 0) + finalTotal;
-                activeShift.totalHoursBilled = Number(((activeShift.totalHoursBilled || 0) + (totalBilledMins / 60)).toFixed(1));
-                activeShift.expectedCash = (activeShift.expectedCash || 0) + finalTotal;
+                activeShift.timeSales = (activeShift.timeSales || 0) + billing.timeCost;
+                activeShift.ordersSales = (activeShift.ordersSales || 0) + billing.ordersCost;
+                activeShift.totalSales = (activeShift.totalSales || 0) + billing.finalTotal;
+                activeShift.totalHoursBilled = Number(((activeShift.totalHoursBilled || 0) + billing.billedHours).toFixed(1));
+                activeShift.expectedCash = (activeShift.expectedCash || 0) + billing.finalTotal;
                 await activeShift.save();
             }
 
@@ -334,13 +361,13 @@ export const toggleRoomSession = async(req, res) => {
                 status: 'stopped',
                 bill: {
                     roomName: room.name,
-                    actualMinutes: totalActualMins,
-                    billedMinutes: totalBilledMins,
-                    timeCost: Math.round(timeCost),
-                    ordersCost,
-                    total: finalTotal,
-                    intervalsDetails,
-                    chargesDetails: activeCharges
+                    actualMinutes: billing.totalActualMins,
+                    billedMinutes: billing.totalBilledMins,
+                    timeCost: billing.timeCost,
+                    ordersCost: billing.ordersCost,
+                    total: billing.finalTotal,
+                    intervalsDetails: billing.intervalsDetails,
+                    chargesDetails: billing.activeCharges
                 }
             });
 
@@ -376,6 +403,9 @@ export const toggleRoomSession = async(req, res) => {
             });
         }
     } catch (error) {
+        if (error && error.code === 11000) {
+            return res.status(409).json({ error: 'الغرفة مشغولة بالفعل بجلسة نشطة!' });
+        }
         res.status(500).json({ error: 'فشل معالجة الجلسة', details: error.message });
     }
 };
@@ -598,46 +628,113 @@ export const requestLoungeRefund = async(req, res) => {
         const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         const { roomId, voidType } = req.body;
 
-        const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
+        if (!['time', 'all'].includes(voidType)) {
+            return res.status(400).json({ error: 'نوع العملية غير صالح' });
+        }
+
+        // البحث عن الجلسة سواء كانت active أو pending_void لفك أي تعليق
+        const session = await LoungeSession.findOne({
+            tenantId,
+            roomId,
+            status: { $in: ['active', 'pending_void'] }
+        });
         if (!session) return res.status(404).json({ error: 'الغرفة غير مشغولة' });
 
         const room = await LoungeRoom.findById(roomId);
         const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
 
         const now = new Date();
-        let totalMins = 0;
-        if (session.intervals && session.intervals.length > 0) {
-            session.intervals.forEach(inv => {
-                const start = inv.startTime ? new Date(inv.startTime).getTime() : now.getTime();
-                const end = inv.endTime ? new Date(inv.endTime).getTime() : now.getTime();
-                totalMins += Math.max(1, Math.ceil((end - start) / 60000));
-            });
-        } else if (session.startTime) {
-            totalMins = Math.max(1, Math.ceil((now.getTime() - new Date(session.startTime).getTime()) / 60000));
+        // حساب تكلفة الوقت والمشاريب الحقيقية بنفس قواعد التسعير المعتمدة
+        const billing = calculateSessionBilling(session, room, now);
+
+        // 1. إغلاق الجلسة فوراً لإتاحة الغرفة (خضراء)، مع تثبيت القيمة الكاملة لحين قرار المدير
+        session.status = 'closed';
+        session.endTime = now;
+        session.timeCost = billing.timeCost;
+        session.ordersCost = billing.ordersCost;
+        session.totalPrice = billing.finalTotal;
+        await session.save();
+
+        // 2. تنظيف أي جلسات يتيمة موازية لنفس الغرفة في قاعدة البيانات
+        await LoungeSession.updateMany(
+            { tenantId, roomId, _id: { $ne: session._id }, status: { $in: ['active', 'pending_void'] } },
+            { $set: { status: 'voided', endTime: now } }
+        );
+
+        // 3. ترحيل المبلغ الكامل (وقت + مشاريب) في عهدة الكاشير مؤقتاً لحين قرار المدير
+        // (لو وافق المدير يُخصم مبلغ المرتجع من العهدة، ولو رفض يظل محسوباً على الكاشير)
+        if (activeShift) {
+            activeShift.timeSales = (activeShift.timeSales || 0) + billing.timeCost;
+            activeShift.ordersSales = (activeShift.ordersSales || 0) + billing.ordersCost;
+            activeShift.totalSales = (activeShift.totalSales || 0) + billing.finalTotal;
+            activeShift.totalHoursBilled = Number(((activeShift.totalHoursBilled || 0) + billing.billedHours).toFixed(1));
+            activeShift.expectedCash = (activeShift.expectedCash || 0) + billing.finalTotal;
+            await activeShift.save();
         }
 
-        const rate = (room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 25;
-        const estimatedTimeCost = Math.round((totalMins / 60) * rate);
-        const ordersCost = session.charges
-            .filter(c => c.status === 'active')
-            .reduce((s, c) => s + (c.price * (c.qty || 1)), 0);
+        // =========================================================================
+        // الأمر (2): إلغاء احتساب الوقت فقط مع محاسبة المشاريب وإتاحة الغرفة فوراً
+        // =========================================================================
+        if (voidType === 'time') {
+            const refund = await LoungeRefund.create({
+                tenantId,
+                shiftId: activeShift ? activeShift._id : null,
+                sessionId: session._id,
+                roomId,
+                type: 'time',
+                description: `إعفاء وتصفير وقت: ${room ? room.name : 'غرفة'} (${billing.totalActualMins} دقيقة)`,
+                amount: billing.timeCost,
+                timeAmount: billing.timeCost,
+                ordersAmount: 0,
+                billedHours: billing.billedHours,
+                custodyHeld: Boolean(activeShift),
+                status: 'pending'
+            });
 
-        const refundAmount = voidType === 'time' ? estimatedTimeCost : (estimatedTimeCost + ordersCost);
+            // فاتورة العميل تحتوي على قيمة المشاريب فقط
+            const billData = {
+                roomName: room ? room.name : 'غرفة',
+                actualMinutes: billing.totalActualMins,
+                billedMinutes: 0,
+                timeCost: 0,
+                ordersCost: billing.ordersCost,
+                total: billing.ordersCost,
+                intervalsDetails: [{ mode: 'وقت مصفر (بانتظار اعتماد المدير)', billedMins: 0, cost: 0 }],
+                chargesDetails: billing.activeCharges
+            };
 
+            return res.status(200).json({
+                status: 'success',
+                message: 'تم إتاحة الغرفة ومحاسبة المشاريب، مع إبقاء قيمة الوقت في عهدة الكاشير لحين قرار المدير',
+                data: refund,
+                bill: billData
+            });
+        }
+
+        // =========================================================================
+        // الأمر (3): إلغاء الغرفة بالكامل (الوقت والمشاريب) — المخزن لا يعود إلا بعد موافقة المدير
+        // =========================================================================
         const refund = await LoungeRefund.create({
             tenantId,
             shiftId: activeShift ? activeShift._id : null,
+            sessionId: session._id,
             roomId,
-            type: voidType,
-            description: voidType === 'time' ? `تصفير وقت: ${room ? room.name : 'غرفة'} (${totalMins} دقيقة)` : `إلغاء كامل: ${room ? room.name : 'غرفة'}`,
-            amount: refundAmount,
+            type: 'all',
+            description: `إلغاء كامل للغرفة: ${room ? room.name : 'غرفة'} (وقت: ${billing.timeCost} + طلبات: ${billing.ordersCost})`,
+            amount: billing.finalTotal,
+            timeAmount: billing.timeCost,
+            ordersAmount: billing.ordersCost,
+            billedHours: billing.billedHours,
+            custodyHeld: Boolean(activeShift),
             status: 'pending'
         });
 
-        session.status = 'pending_void';
-        await session.save();
-
-        res.status(200).json({ status: 'success', data: refund });
+        return res.status(200).json({
+            status: 'success',
+            message: 'تم إتاحة الغرفة فوراً، مع إبقاء المبلغ والمخزون في عهدة الكاشير لحين قرار المدير',
+            data: refund,
+            bill: null
+        });
     } catch (error) {
         res.status(500).json({ error: 'فشل معالجة طلب المرتجع', details: error.message });
     }
@@ -654,18 +751,104 @@ export const getPendingLoungeRefunds = async(req, res) => {
 
 export const processLoungeRefund = async(req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         const { refundId, action } = req.body;
 
-        const refund = await LoungeRefund.findOne({ _id: refundId, tenantId });
-        if (!refund) return res.status(404).json({ error: 'طلب المرتجع غير موجود' });
+        if (!['approve', 'reject'].includes(action)) {
+            return res.status(400).json({ error: 'إجراء المعالجة غير صالح' });
+        }
 
-        refund.status = action === 'approve' ? 'approved' : 'rejected';
-        await refund.save();
+        // تحديث ذري يمنع المعالجة المزدوجة (Double-Approve / Race Condition)
+        const refund = await LoungeRefund.findOneAndUpdate(
+            { _id: refundId, tenantId, status: 'pending' },
+            { $set: { status: action === 'approve' ? 'approved' : 'rejected' } },
+            { new: true }
+        );
 
-        res.status(200).json({
+        if (!refund) {
+            const existing = await LoungeRefund.findOne({ _id: refundId, tenantId });
+            if (!existing) return res.status(404).json({ error: 'طلب المرتجع غير موجود' });
+            return res.status(409).json({ error: 'تمت معالجة طلب المرتجع مسبقاً' });
+        }
+
+        // البحث عن الجلسة المرتبطة بالطلب (أو جلسة قديمة عالقة في pending_void)
+        const session = refund.sessionId ?
+            await LoungeSession.findOne({ _id: refund.sessionId, tenantId }) :
+            await LoungeSession.findOne({ tenantId, roomId: refund.roomId, status: 'pending_void' });
+
+        if (action === 'approve') {
+            // 1. حذف المبلغ المعفى من عهدة الكاشير (الشيفت المرتبط بالطلب)
+            if (refund.custodyHeld && refund.shiftId) {
+                const shift = await LoungeShift.findOne({ _id: refund.shiftId, tenantId });
+                if (shift) {
+                    const deductTime = Number(refund.timeAmount) || 0;
+                    const deductOrders = Number(refund.ordersAmount) || 0;
+                    const deductTotal = Number(refund.amount) || (deductTime + deductOrders);
+                    const deductHours = Number(refund.billedHours) || 0;
+
+                    shift.timeSales = Math.max(0, Number(((shift.timeSales || 0) - deductTime).toFixed(2)));
+                    shift.ordersSales = Math.max(0, Number(((shift.ordersSales || 0) - deductOrders).toFixed(2)));
+                    shift.totalSales = Math.max(0, Number(((shift.totalSales || 0) - deductTotal).toFixed(2)));
+                    shift.expectedCash = Math.max(0, Number(((shift.expectedCash || 0) - deductTotal).toFixed(2)));
+                    shift.totalHoursBilled = Math.max(0, Number(((shift.totalHoursBilled || 0) - deductHours).toFixed(1)));
+
+                    // إذا كانت الوردية مغلقة مسبقاً نعيد حساب العجز/الزيادة فوراً
+                    if (shift.status === 'closed') {
+                        shift.difference = Number(((shift.actualCash || 0) - shift.expectedCash).toFixed(2));
+                    }
+                    await shift.save();
+                }
+            }
+
+            // 2. تحديث سجل الجلسة وإرجاع مخزون المنتجات المعدودة في حالة الإلغاء الكامل فقط
+            if (session) {
+                if (refund.type === 'time') {
+                    session.status = 'closed';
+                    if (!session.endTime) session.endTime = new Date();
+                    session.timeCost = 0;
+                    session.totalPrice = session.ordersCost || 0;
+                    await session.save();
+                } else if (refund.type === 'all') {
+                    for (const charge of session.charges || []) {
+                        if (charge.status === 'active') {
+                            if (charge.productId) {
+                                const prod = await LoungeProduct.findOne({ _id: charge.productId, tenantId });
+                                if (prod && prod.isCountable) {
+                                    prod.stock += Number(charge.qty || 1);
+                                    await prod.save();
+                                }
+                            }
+                            charge.status = 'refunded';
+                        }
+                    }
+                    session.status = 'voided';
+                    if (!session.endTime) session.endTime = new Date();
+                    session.timeCost = 0;
+                    session.ordersCost = 0;
+                    session.totalPrice = 0;
+                    session.markModified('charges');
+                    await session.save();
+                }
+            }
+
+            return res.status(200).json({
+                status: 'success',
+                message: refund.type === 'all' ?
+                    'تمت الموافقة وحذف المبلغ من عهدة الكاشير وإرجاع المنتجات المعدودة للمخزن' :
+                    'تمت الموافقة وحذف قيمة الوقت من عهدة الكاشير بنجاح'
+            });
+        }
+
+        // حالة الرفض (reject): لا نخصم شيئاً من عهدة الكاشير ولا نعيد أي منتجات للمخزن
+        // (فقط نفك أي جلسة قديمة عالقة في pending_void من إصدارات سابقة)
+        if (!refund.sessionId && session && session.status === 'pending_void') {
+            session.status = 'active';
+            await session.save();
+        }
+
+        return res.status(200).json({
             status: 'success',
-            message: action === 'approve' ? 'تم اعتماد الإعفاء/المرتجع إدارياً' : 'تم رفض طلب المرتجع'
+            message: 'تم رفض طلب المرتجع وإبقاء المبلغ محسوباً في عهدة الكاشير'
         });
     } catch (error) {
         res.status(500).json({ error: 'فشل معالجة المرتجع', details: error.message });
