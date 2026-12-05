@@ -6,39 +6,66 @@ import PaymentProof from '../../models/PaymentProof.js';
 import AppModule from '../../models/AppModule.js';
 import jwt from 'jsonwebtoken';
 
-const signToken = (id, role, tenantId = null) => {
-    return jwt.sign({ id, role, tenantId }, process.env.JWT_SECRET, { expiresIn: '7d' });
-};
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// 1. المؤشرات الكلية للمنصة (MRR, Conversion, Tenants Count)
-export const getPlatformStats = async(req, res) => {
+const ALL_MODULES = ['lounge', 'pos', 'retail', 'fleet'];
+const ACTIVE_V1_MODULES = process.env.ENABLE_LEGACY_MODULES === 'true'
+    ? ['lounge', 'pos', 'retail', 'fleet']
+    : ['lounge'];
+
+// 1. المؤشرات الكلية للمنصة باستخدام Aggregation بدلاً من تحميل صور الإيصالات في الذاكرة
+export const getPlatformStats = async (req, res) => {
     try {
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
         const [
             totalTenants,
             activeTenants,
             trialTenants,
             expiredTenants,
             pendingProofs,
-            approvedPayments,
+            revenueAgg,
             totalAffiliates,
             allModules
         ] = await Promise.all([
             Tenant.countDocuments(),
-            Tenant.countDocuments({ 'subscription.status': 'active', isActive: true }),
-            Tenant.countDocuments({ 'subscription.status': 'trial', isActive: true }),
-            Tenant.countDocuments({ $or: [{ 'subscription.status': 'expired' }, { 'subscription.status': 'suspended' }, { isActive: false }] }),
+            Tenant.countDocuments({
+                isActive: true,
+                $or: [{ 'subscriptions.lounge.status': 'active' }, { 'subscription.status': 'active' }]
+            }),
+            Tenant.countDocuments({
+                isActive: true,
+                $or: [{ 'subscriptions.lounge.status': 'trial' }, { 'subscription.status': 'trial' }]
+            }),
+            Tenant.countDocuments({
+                $or: [
+                    { 'subscriptions.lounge.status': 'expired' },
+                    { 'subscription.status': 'expired' },
+                    { 'subscription.status': 'suspended' },
+                    { isActive: false }
+                ]
+            }),
             PaymentProof.countDocuments({ status: 'pending' }),
-            PaymentProof.find({ status: 'approved' }),
+            PaymentProof.aggregate([
+                { $match: { status: 'approved' } },
+                {
+                    $group: {
+                        _id: null,
+                        totalRevenue: { $sum: { $ifNull: ['$amount', 0] } },
+                        mrr: {
+                            $sum: {
+                                $cond: [{ $gte: ['$createdAt', thirtyDaysAgo] }, { $ifNull: ['$amount', 0] }, 0]
+                            }
+                        }
+                    }
+                }
+            ]),
             Affiliate.countDocuments(),
             AppModule.find({ isActive: true })
         ]);
 
-        const totalRevenue = approvedPayments.reduce((acc, p) => acc + (p.amount || 0), 0);
-        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-        const mrr = approvedPayments
-            .filter(p => new Date(p.createdAt) >= thirtyDaysAgo)
-            .reduce((acc, p) => acc + (p.amount || 0), 0);
-
+        const totalRevenue = revenueAgg[0]?.totalRevenue || 0;
+        const mrr = revenueAgg[0]?.mrr || 0;
         const conversionRate = totalTenants > 0 ? ((activeTenants / totalTenants) * 100).toFixed(1) : 0;
 
         res.status(200).json({
@@ -57,76 +84,98 @@ export const getPlatformStats = async(req, res) => {
             }
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب المؤشرات الإدارية', details: error.message });
+        console.error('getPlatformStats Error:', error);
+        res.status(500).json({ error: 'فشل جلب المؤشرات الإدارية' });
     }
 };
 
-// 2. قائمة المتاجر مع بيانات الموديولات المستقلة
-export const getAllTenants = async(req, res) => {
+// 2. قائمة الصالات مع إصلاح دمج الفلاتر والبحث وتأمين Regex والصفحات
+export const getAllTenants = async (req, res) => {
     try {
         const { search, status, page = 1, limit = 50 } = req.query;
-        let filter = {};
+        const safePage = Math.max(1, parseInt(page, 10) || 1);
+        const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
+
+        const conditions = [];
 
         if (status && status !== 'all') {
             if (status === 'active') {
-                filter['subscription.status'] = 'active';
-                filter.isActive = true;
+                conditions.push({
+                    isActive: true,
+                    $or: [{ 'subscriptions.lounge.status': 'active' }, { 'subscription.status': 'active' }]
+                });
             } else if (status === 'trial') {
-                filter['subscription.status'] = 'trial';
-                filter.isActive = true;
+                conditions.push({
+                    isActive: true,
+                    $or: [{ 'subscriptions.lounge.status': 'trial' }, { 'subscription.status': 'trial' }]
+                });
             } else if (status === 'expired') {
-                filter.$or = [{ 'subscription.status': 'expired' }, { 'subscription.status': 'suspended' }, { isActive: false }];
+                conditions.push({
+                    $or: [
+                        { 'subscriptions.lounge.status': 'expired' },
+                        { 'subscription.status': 'expired' },
+                        { 'subscription.status': 'suspended' },
+                        { isActive: false }
+                    ]
+                });
             }
         }
 
-        if (search) {
-            const regex = new RegExp(search.trim(), 'i');
-            filter.$or = [{ name: regex }, { subdomain: regex }, { phone: regex }];
+        if (typeof search === 'string' && search.trim()) {
+            const safeRegex = new RegExp(escapeRegex(search.trim().slice(0, 80)), 'i');
+            conditions.push({
+                $or: [{ name: safeRegex }, { subdomain: safeRegex }, { phone: safeRegex }]
+            });
         }
 
-        const skip = (Number(page) - 1) * Number(limit);
+        const filter = conditions.length > 0 ? { $and: conditions } : {};
+        const skip = (safePage - 1) * safeLimit;
+
         const [tenants, total] = await Promise.all([
-            Tenant.find(filter).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)),
+            Tenant.find(filter).sort({ createdAt: -1 }).skip(skip).limit(safeLimit),
             Tenant.countDocuments(filter)
         ]);
 
         res.status(200).json({
             status: 'success',
             data: tenants,
-            pagination: { total, page: Number(page), pages: Math.ceil(total / Number(limit)) }
+            pagination: { total, page: safePage, pages: Math.ceil(total / safeLimit) }
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب المنشآت', details: error.message });
+        console.error('getAllTenants Error:', error);
+        res.status(500).json({ error: 'فشل جلب المنشآت' });
     }
 };
 
-// 3. رادار التجديد الاستباقي (المتاجر المنتهية خلال 4 أيام)
-export const getExpiringTenants = async(req, res) => {
+// 3. رادار التجديد الاستباقي (الصالات المنتهية أو القريبة من الانتهاء خلال 4 أيام)
+export const getExpiringTenants = async (req, res) => {
     try {
         const thresholdDate = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000);
         const expiringTenants = await Tenant.find({
             $or: [
+                { 'subscriptions.lounge.status': 'trial', 'subscriptions.lounge.trialEndsAt': { $lte: thresholdDate } },
+                { 'subscriptions.lounge.status': 'active', 'subscriptions.lounge.expiresAt': { $lte: thresholdDate } },
+                { 'subscriptions.lounge.status': 'expired' },
                 { 'subscription.status': 'trial', 'subscription.trialEndsAt': { $lte: thresholdDate } },
                 { 'subscription.status': 'active', 'subscription.expiresAt': { $lte: thresholdDate } },
                 { 'subscription.status': 'expired' },
                 { 'subscription.status': 'suspended' },
                 { isActive: false }
             ]
-        }).sort({ 'subscription.expiresAt': 1, 'subscription.trialEndsAt': 1 }).limit(100);
+        }).sort({ 'subscriptions.lounge.expiresAt': 1, 'subscriptions.lounge.trialEndsAt': 1, 'subscription.expiresAt': 1 }).limit(100);
 
         res.status(200).json({ status: 'success', data: expiringTenants });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب المتاجر المهددة بالإيقاف', details: error.message });
+        console.error('getExpiringTenants Error:', error);
+        res.status(500).json({ error: 'فشل جلب الصالات المهددة بالإيقاف' });
     }
 };
 
-// 4. إجراءات تمديد، تفعيل، تجميد، وفك تجميد المنشأة
-// src/modules/admin/adminController.js
-
-export const updateTenantSubscription = async(req, res) => {
+// 4. إجراءات تمديد، تفعيل، تجميد، وفك تجميد الصالة (تشمل lounge دائماً)
+export const updateTenantSubscription = async (req, res) => {
     try {
         const { tenantId } = req.params;
-        const { action, appModule, days = 7, plan = 'monthly', months } = req.body;
+        const { action, appModule, days = 7, plan = 'monthly', months } = req.body || {};
 
         const tenant = await Tenant.findById(tenantId);
         if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
@@ -136,19 +185,22 @@ export const updateTenantSubscription = async(req, res) => {
 
         const now = new Date();
 
-        // 1. التحكم المستقل في تطبيق محدد (POS / Retail / Fleet)
-        if (appModule && ['pos', 'retail', 'fleet', 'lounge'].includes(appModule)) {
+        // 1. التحكم المستقل في تطبيق محدد (بما في ذلك lounge)
+        if (appModule && ALL_MODULES.includes(appModule)) {
             if (!tenant.subscriptions[appModule]) {
                 tenant.subscriptions[appModule] = { status: 'inactive', plan: 'none' };
             }
 
             const currentSub = tenant.subscriptions[appModule];
 
-            // أ. تفعيل اشتراك مدفوع للنظام المحدد (شهر أو سنة)
             if (action === 'activate' || action === 'activate_module') {
                 const durationMonths = months ? Number(months) : (plan === 'yearly' ? 12 : 1);
+                if (!Number.isFinite(durationMonths) || durationMonths < 1 || durationMonths > 36) {
+                    return res.status(400).json({ error: 'مدة التفعيل غير صالحة' });
+                }
+
                 let currentExpiry = currentSub.expiresAt ? new Date(currentSub.expiresAt) : now;
-                if (currentExpiry < now) currentExpiry = now;
+                if (currentExpiry < now) currentExpiry = new Date(now);
 
                 const newExpiry = new Date(currentExpiry);
                 newExpiry.setMonth(newExpiry.getMonth() + durationMonths);
@@ -156,40 +208,52 @@ export const updateTenantSubscription = async(req, res) => {
                 currentSub.status = 'active';
                 currentSub.plan = durationMonths >= 12 ? 'yearly' : 'monthly';
                 currentSub.expiresAt = newExpiry;
+                currentSub.graceEndsAt = null;
                 tenant.isActive = true;
 
-                if (tenant.subscription.status === 'suspended') {
-                    tenant.subscription.status = 'active';
+                if (!Array.isArray(tenant.allowedModules)) tenant.allowedModules = [];
+                if (!tenant.allowedModules.includes(appModule)) tenant.allowedModules.push(appModule);
+
+                tenant.subscription.status = 'active';
+                tenant.subscription.plan = currentSub.plan;
+                if (!tenant.subscription.expiresAt || new Date(tenant.subscription.expiresAt) < newExpiry) {
+                    tenant.subscription.expiresAt = newExpiry;
+                }
+            } else if (action === 'extend_trial' || action === 'extend_trial_module') {
+                const numericDays = Number(days);
+                if (!Number.isFinite(numericDays) || numericDays < 1 || numericDays > 90) {
+                    return res.status(400).json({ error: 'عدد أيام المهلة غير صالح' });
                 }
 
-                // ب. تمديد التجربة المجانية للنظام المحدد
-            } else if (action === 'extend_trial' || action === 'extend_trial_module') {
                 let currentTrial = currentSub.trialEndsAt ? new Date(currentSub.trialEndsAt) : now;
-                if (currentTrial < now) currentTrial = now;
+                if (currentTrial < now) currentTrial = new Date(now);
 
                 const newTrial = new Date(currentTrial);
-                newTrial.setDate(newTrial.getDate() + Number(days));
+                newTrial.setDate(newTrial.getDate() + numericDays);
 
                 currentSub.status = 'trial';
                 currentSub.plan = 'trial';
                 currentSub.trialEndsAt = newTrial;
+                currentSub.expiresAt = newTrial;
+                currentSub.graceEndsAt = null;
                 tenant.isActive = true;
 
-                if (tenant.subscription.status === 'suspended') {
-                    tenant.subscription.status = 'trial';
-                }
+                if (!Array.isArray(tenant.allowedModules)) tenant.allowedModules = [];
+                if (!tenant.allowedModules.includes(appModule)) tenant.allowedModules.push(appModule);
 
-                // ج. إيقاف / تجميد النظام المحدد فقط (مع إبقاء باقي الأنظمة تعمل)
+                if (tenant.subscription.status !== 'active') {
+                    tenant.subscription.status = 'trial';
+                    tenant.subscription.trialEndsAt = newTrial;
+                }
             } else if (action === 'freeze' || action === 'freeze_module') {
                 currentSub.status = 'expired';
-
-                // د. تعطيل النظام كلياً (غير مشترك)
+                currentSub.graceEndsAt = null;
             } else if (action === 'deactivate' || action === 'deactivate_module') {
                 currentSub.status = 'inactive';
                 currentSub.plan = 'none';
                 currentSub.expiresAt = null;
                 currentSub.trialEndsAt = null;
-
+                currentSub.graceEndsAt = null;
             } else {
                 return res.status(400).json({ error: `إجراء غير معروف للنظام: ${action}` });
             }
@@ -206,42 +270,59 @@ export const updateTenantSubscription = async(req, res) => {
             });
         }
 
-        // 2. التحكم العام الشامل في المنشأة ككل
+        // 2. التحكم العام الشامل في الصالة ككل (يشمل lounge في v1)
         if (action === 'freeze' || action === 'freeze_tenant') {
             tenant.isActive = false;
             tenant.subscription.status = 'suspended';
-            ['pos', 'retail', 'fleet'].forEach(mod => {
-                if (tenant.subscriptions[mod]) {
+            ALL_MODULES.forEach((mod) => {
+                if (tenant.subscriptions[mod] && tenant.subscriptions[mod].status !== 'inactive') {
                     tenant.subscriptions[mod].status = 'expired';
+                    tenant.subscriptions[mod].graceEndsAt = null;
                 }
             });
-
         } else if (action === 'unfreeze' || action === 'unfreeze_tenant') {
             tenant.isActive = true;
-            tenant.subscription.status = 'active';
-            ['pos', 'retail'].forEach(mod => {
-                if (tenant.subscriptions[mod] && tenant.subscriptions[mod].status === 'expired') {
-                    tenant.subscriptions[mod].status = 'active';
-                }
-            });
+            const fallbackExpiry = new Date(now);
+            fallbackExpiry.setMonth(fallbackExpiry.getMonth() + 1);
 
+            tenant.subscription.status = 'active';
+            if (!tenant.subscription.expiresAt || new Date(tenant.subscription.expiresAt) < now) {
+                tenant.subscription.expiresAt = fallbackExpiry;
+            }
+
+            ACTIVE_V1_MODULES.forEach((mod) => {
+                if (!tenant.subscriptions[mod]) tenant.subscriptions[mod] = {};
+                const modSub = tenant.subscriptions[mod];
+                modSub.status = 'active';
+                if (!modSub.expiresAt || new Date(modSub.expiresAt) < now) {
+                    modSub.expiresAt = tenant.subscription.expiresAt;
+                }
+                if (!modSub.plan || modSub.plan === 'none') modSub.plan = 'monthly';
+            });
         } else if (action === 'extend_trial') {
-            const currentExpiry = tenant.subscription.trialEndsAt ? new Date(tenant.subscription.trialEndsAt) : now;
-            const baseDate = currentExpiry > now ? currentExpiry : now;
-            baseDate.setDate(baseDate.getDate() + Number(days));
+            const numericDays = Math.min(90, Math.max(1, Number(days) || 3));
+            const loungeSub = tenant.subscriptions.lounge || {};
+            const currentExpiry = loungeSub.trialEndsAt
+                ? new Date(loungeSub.trialEndsAt)
+                : (tenant.subscription.trialEndsAt ? new Date(tenant.subscription.trialEndsAt) : now);
+            const baseDate = currentExpiry > now ? new Date(currentExpiry) : new Date(now);
+            baseDate.setDate(baseDate.getDate() + numericDays);
 
             tenant.subscription.trialEndsAt = baseDate;
+            tenant.subscription.expiresAt = baseDate;
             tenant.subscription.status = 'trial';
             tenant.isActive = true;
 
-            ['pos', 'retail'].forEach(mod => {
+            ACTIVE_V1_MODULES.forEach((mod) => {
                 if (!tenant.subscriptions[mod]) tenant.subscriptions[mod] = {};
                 tenant.subscriptions[mod].status = 'trial';
+                tenant.subscriptions[mod].plan = 'trial';
                 tenant.subscriptions[mod].trialEndsAt = baseDate;
+                tenant.subscriptions[mod].expiresAt = baseDate;
+                tenant.subscriptions[mod].graceEndsAt = null;
             });
-
         } else if (action === 'activate_manual') {
-            const expiresAt = new Date();
+            const expiresAt = new Date(now);
             expiresAt.setMonth(expiresAt.getMonth() + (plan === 'yearly' ? 12 : 1));
 
             tenant.subscription.status = 'active';
@@ -249,13 +330,13 @@ export const updateTenantSubscription = async(req, res) => {
             tenant.subscription.plan = plan;
             tenant.isActive = true;
 
-            ['pos', 'retail'].forEach(mod => {
+            ACTIVE_V1_MODULES.forEach((mod) => {
                 if (!tenant.subscriptions[mod]) tenant.subscriptions[mod] = {};
                 tenant.subscriptions[mod].status = 'active';
                 tenant.subscriptions[mod].plan = plan;
                 tenant.subscriptions[mod].expiresAt = expiresAt;
+                tenant.subscriptions[mod].graceEndsAt = null;
             });
-
         } else {
             return res.status(400).json({ error: `إجراء غير معروف: ${action}` });
         }
@@ -266,7 +347,7 @@ export const updateTenantSubscription = async(req, res) => {
 
         res.status(200).json({
             status: 'success',
-            message: 'تم تحديث حالة المنشأة بنجاح',
+            message: 'تم تحديث حالة الصالة بنجاح',
             data: {
                 isActive: tenant.isActive,
                 subscription: tenant.subscription,
@@ -275,53 +356,65 @@ export const updateTenantSubscription = async(req, res) => {
             tenant
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تحديث المنشأة', details: error.message });
+        console.error('updateTenantSubscription Error:', error);
+        res.status(500).json({ error: 'فشل تحديث المنشأة' });
     }
 };
 
 // 5. تحديث الحصص والموديولات المصرح بها
-export const updateTenantQuotas = async(req, res) => {
+export const updateTenantQuotas = async (req, res) => {
     try {
         const { tenantId } = req.params;
-        const { allowedModules, maxBranches, maxCashiers } = req.body;
+        const { allowedModules, maxBranches, maxCashiers } = req.body || {};
 
         const updateData = {};
         if (Array.isArray(allowedModules)) updateData.allowedModules = allowedModules;
-        if (maxBranches !== undefined) updateData.maxBranches = Math.max(1, Number(maxBranches));
-        if (maxCashiers !== undefined) updateData.maxCashiers = Math.max(1, Number(maxCashiers));
+        if (maxBranches !== undefined) updateData.maxBranches = Math.max(1, Number(maxBranches) || 1);
+        if (maxCashiers !== undefined) updateData.maxCashiers = Math.max(1, Number(maxCashiers) || 1);
 
         const tenant = await Tenant.findByIdAndUpdate(tenantId, { $set: updateData }, { new: true });
         if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
 
         res.status(200).json({ status: 'success', message: 'تم تحديث الحصص والتراخيص بنجاح', data: tenant });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تحديث الحصص', details: error.message });
+        console.error('updateTenantQuotas Error:', error);
+        res.status(500).json({ error: 'فشل تحديث الحصص' });
     }
 };
 
-// 6. الدخول كعميل (Impersonation)
-export const impersonateTenant = async(req, res) => {
+// 6. الدخول كعميل (Impersonation) بتوكن قصير المدة (2 ساعة) ومعرف المنشأة الصحيح
+export const impersonateTenant = async (req, res) => {
     try {
         const { tenantId } = req.params;
         const tenant = await Tenant.findById(tenantId);
         if (!tenant) return res.status(404).json({ error: 'المنشأة غير موجودة' });
 
-        let owner = await User.findOne({
-            tenantId: tenant._id,
-            role: { $in: ['TENANT_OWNER', 'ADMIN', 'TENANT_STAFF'] }
-        });
-
+        let owner = await User.findOne({ tenantId: tenant._id, role: 'TENANT_OWNER', isActive: true });
         if (!owner) {
-            return res.status(404).json({ error: 'لم يتم العثور على مستخدم مسؤول لهذه المنشأة' });
+            owner = await User.findOne({ tenantId: tenant._id, role: 'TENANT_STAFF', isActive: true });
         }
 
-        const token = signToken(owner._id, owner.role, tenant._id);
+        if (!owner) {
+            return res.status(404).json({ error: 'لم يتم العثور على مستخدم نشط لهذه الصالة' });
+        }
+
+        const token = jwt.sign(
+            {
+                id: owner._id,
+                role: owner.role,
+                tenantId: tenant._id,
+                impersonatedBy: req.user._id
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: '2h' }
+        );
 
         res.status(200).json({
             status: 'success',
             message: `تم فتح جلسة معاينة لـ: ${tenant.name}`,
             data: {
                 token,
+                subdomain: tenant.subdomain,
                 user: {
                     id: owner._id,
                     name: owner.name,
@@ -332,34 +425,69 @@ export const impersonateTenant = async(req, res) => {
             }
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تبديل الجلسة', details: error.message });
+        console.error('impersonateTenant Error:', error);
+        res.status(500).json({ error: 'فشل تبديل الجلسة' });
     }
 };
 
-// 7. رفض إشعار التحويل المالي
-export const rejectPaymentProof = async(req, res) => {
+// 7. رفض إشعار التحويل المالي + سحب مهلة السماح فوراً
+export const rejectPaymentProof = async (req, res) => {
     try {
-        const { proofId, rejectionReason } = req.body;
-        const proof = await PaymentProof.findById(proofId);
-        if (!proof) return res.status(404).json({ error: 'إشعار الدفع غير موجود' });
+        const { proofId, rejectionReason } = req.body || {};
 
-        proof.status = 'rejected';
-        proof.reviewedAt = new Date();
-        proof.reviewedBy = req.user._id;
-        proof.notes = rejectionReason || 'تم رفض الإشعار لعدم مطابقة التحويل';
-        await proof.save();
+        const proof = await PaymentProof.findOneAndUpdate(
+            { _id: proofId, status: 'pending' },
+            {
+                $set: {
+                    status: 'rejected',
+                    reviewedAt: new Date(),
+                    reviewedBy: req.user._id,
+                    notes: (typeof rejectionReason === 'string' && rejectionReason.trim())
+                        ? rejectionReason.trim().slice(0, 500)
+                        : 'تم رفض الإشعار لعدم مطابقة التحويل'
+                }
+            },
+            { new: true }
+        );
 
-        res.status(200).json({ status: 'success', message: 'تم رفض إشعار التحويل وتحديث الحالة' });
+        if (!proof) {
+            const exists = await PaymentProof.findById(proofId);
+            if (!exists) return res.status(404).json({ error: 'إشعار الدفع غير موجود' });
+            return res.status(409).json({ error: 'تمت معالجة هذا الإشعار مسبقاً ولا يمكن رفضه الآن' });
+        }
+
+        // سحب مهلة الـ 24 ساعة وإرجاع الاشتراك لحالته الحقيقية
+        const tenant = await Tenant.findById(proof.tenantId);
+        if (tenant && tenant.subscriptions && tenant.subscriptions[proof.appModule]) {
+            const sub = tenant.subscriptions[proof.appModule];
+            const now = new Date();
+
+            if (sub.status === 'pending_approval') {
+                if (sub.expiresAt && new Date(sub.expiresAt) > now && sub.plan && sub.plan !== 'trial' && sub.plan !== 'none') {
+                    sub.status = 'active';
+                } else if (sub.trialEndsAt && new Date(sub.trialEndsAt) > now) {
+                    sub.status = 'trial';
+                } else {
+                    sub.status = 'expired';
+                }
+                sub.graceEndsAt = null;
+                tenant.markModified('subscriptions');
+                await tenant.save();
+            }
+        }
+
+        res.status(200).json({ status: 'success', message: 'تم رفض إشعار التحويل وإلغاء مهلة السماح بنجاح' });
     } catch (error) {
-        res.status(500).json({ error: 'فشل رفض الإشعار', details: error.message });
+        console.error('rejectPaymentProof Error:', error);
+        res.status(500).json({ error: 'فشل رفض الإشعار' });
     }
 };
 
-// 8. جلب المسوقين من جدول Affiliate الفعلي
-export const getAllAffiliates = async(req, res) => {
+// 8. جلب المسوقين (مؤجل لمرحلة ما بعد v1)
+export const getAllAffiliates = async (req, res) => {
     try {
         const affiliates = await Affiliate.find().sort({ createdAt: -1 });
-        const data = affiliates.map(aff => {
+        const data = affiliates.map((aff) => {
             const currentBalance = (aff.wallet && aff.wallet.currentBalance) ? aff.wallet.currentBalance : 0;
             const totalEarned = (aff.wallet && aff.wallet.totalEarned) ? aff.wallet.totalEarned : 0;
             return {
@@ -376,6 +504,7 @@ export const getAllAffiliates = async(req, res) => {
         });
         res.status(200).json({ status: 'success', data });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب المسوقين', details: error.message });
+        console.error('getAllAffiliates Error:', error);
+        res.status(500).json({ error: 'فشل جلب المسوقين' });
     }
 };

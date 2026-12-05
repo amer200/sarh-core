@@ -12,7 +12,7 @@ const paymentProofSchema = new mongoose.Schema({
         type: String,
         enum: ['pos', 'retail', 'fleet', 'lounge'],
         required: true,
-        default: 'pos'
+        default: 'lounge'
     },
     senderPhoneOrName: { type: String, required: true },
     amount: { type: Number, required: true },
@@ -33,5 +33,6 @@ const paymentProofSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 paymentProofSchema.index({ tenantId: 1, appModule: 1, status: 1 });
+paymentProofSchema.index({ status: 1, createdAt: -1 });
 
 export default mongoose.model('PaymentProof', paymentProofSchema);
