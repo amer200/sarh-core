@@ -6,7 +6,7 @@ import {
     getAdminPendingProofs,
     approvePaymentProof
 } from './subscriptionController.js';
-import { protect } from '../../middlewares/auth.js';
+import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 
 const router = express.Router();
 
@@ -16,8 +16,8 @@ router.get('/status', getSubscriptionStatus);
 router.post('/start-trial', startAppTrial);
 router.post('/proof', submitPaymentProof);
 
-// مسارات إدارة التحويلات للسوبر أدمن
-router.get('/admin/pending', getAdminPendingProofs);
-router.post('/admin/approve', approvePaymentProof);
+// مسارات إدارة التحويلات محصورة بالسوبر أدمن فقط
+router.get('/admin/pending', requireSuperAdmin, getAdminPendingProofs);
+router.post('/admin/approve', requireSuperAdmin, approvePaymentProof);
 
 export default router;

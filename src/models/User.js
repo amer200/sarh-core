@@ -11,7 +11,7 @@ const userSchema = new mongoose.Schema({
         enum: ['SUPER_ADMIN', 'AFFILIATE', 'TENANT_OWNER', 'TENANT_STAFF'],
         default: 'TENANT_OWNER'
     },
-    tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', default: null },
+    tenantId: { type: mongoose.Schema.Types.ObjectId, ref: 'Tenant', default: null, index: true },
     affiliateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Affiliate', default: null },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });

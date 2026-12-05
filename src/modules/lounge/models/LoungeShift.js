@@ -26,5 +26,13 @@ const loungeShiftSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 loungeShiftSchema.index({ tenantId: 1, shiftNumber: 1 });
+loungeShiftSchema.index(
+    { tenantId: 1, status: 1 },
+    {
+        name: 'uniq_open_shift_per_tenant',
+        unique: true,
+        partialFilterExpression: { status: 'open' }
+    }
+);
 
 export default mongoose.model('LoungeShift', loungeShiftSchema);

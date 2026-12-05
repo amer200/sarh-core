@@ -1,56 +1,92 @@
 // src/middlewares/tenantResolver.js
 import Tenant from '../models/Tenant.js';
+import User from '../models/User.js';
 import jwt from 'jsonwebtoken';
 
-export const resolveTenant = async(req, res, next) => {
+const RESERVED_SUBDOMAINS = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app', 'programs'];
+
+const isModuleSubscriptionValid = (sub, now) => {
+    if (!sub) return false;
+    if (sub.status === 'active') {
+        return Boolean(sub.expiresAt) && new Date(sub.expiresAt) >= now;
+    }
+    if (sub.status === 'trial') {
+        const trialEnd = sub.trialEndsAt || sub.expiresAt;
+        return Boolean(trialEnd) && new Date(trialEnd) >= now;
+    }
+    if (sub.status === 'pending_approval') {
+        return Boolean(sub.graceEndsAt) && new Date(sub.graceEndsAt) >= now;
+    }
+    return false;
+};
+
+export const resolveTenant = async (req, res, next) => {
     try {
         const host = req.headers.host || '';
         const hostname = host.split(':')[0];
         const parts = hostname.split('.');
 
-        // 1. المسارات المركزية العامة المعفاة من العزل
+        // 1. المسارات المركزية المعفاة من عزل المنشآت
         const isCentralPath =
             req.path.startsWith('/api/v1/auth') ||
             req.path.startsWith('/api/v1/admin') ||
             req.path.startsWith('/api/v1/tenants') ||
+            req.path.startsWith('/api/v1/modules') ||
             req.path.startsWith('/api/v1/affiliates') ||
             req.path.startsWith('/api/v1/subscriptions/admin') ||
             req.path === '/health';
 
         if (isCentralPath) return next();
 
-        // 2. فك التوكن مبكراً
-        if (!req.user && req.headers.authorization && typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')) {
+        // 2. قراءة التوكن إن وُجد لربط الطلب بمنشأة المستخدم بأمان
+        let decodedToken = null;
+        if (req.headers.authorization && typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')) {
             try {
                 const token = req.headers.authorization.split(' ')[1];
-                req.user = jwt.verify(token, process.env.JWT_SECRET);
+                decodedToken = jwt.verify(token, process.env.JWT_SECRET);
             } catch {
-                // يُترك للميدلوير اللاحق
+                // يُترك لميدلوير protect لإرجاع 401
             }
         }
 
-        // السوبر أدمن معفى من قيود عزل المستأجرين
-        if (req.user && req.user.role === 'SUPER_ADMIN') {
-            return next();
+        // التحقق الفعلي من قاعدة البيانات قبل إعفاء السوبر أدمن
+        if (decodedToken && decodedToken.role === 'SUPER_ADMIN') {
+            const adminUser = await User.findById(decodedToken.id).select('role isActive');
+            if (adminUser && adminUser.isActive && adminUser.role === 'SUPER_ADMIN') {
+                return next();
+            }
         }
 
-        // 3. استخراج النطاق الفرعي (Subdomain)
-        let subdomain = req.headers['x-tenant-subdomain'];
+        // 3. استخراج النطاق الفرعي (يدعم Nginx X-Subdomain وهيدر X-Tenant-Subdomain)
+        let subdomain = req.headers['x-tenant-subdomain'] || req.headers['x-subdomain'];
+        if (Array.isArray(subdomain)) subdomain = subdomain[0];
+        if (typeof subdomain === 'string') subdomain = subdomain.toLowerCase().trim();
+
         const isCloudHost = hostname.includes('onrender.com') || hostname.includes('vercel.app');
         if (!subdomain && parts.length >= 3 && !isCloudHost) {
             const extracted = parts[0].toLowerCase();
-            if (!['api', 'admin', 'www', 'sarh', 'programs'].includes(extracted)) {
+            if (!RESERVED_SUBDOMAINS.includes(extracted)) {
                 subdomain = extracted;
             }
         }
 
         let tenant = null;
-        if (subdomain && subdomain !== 'programs') {
-            tenant = await Tenant.findOne({ subdomain: subdomain.toLowerCase() });
-        } else if (req.user && req.user.tenantId) {
-            tenant = await Tenant.findById(req.user.tenantId);
-        } else if (process.env.NODE_ENV !== 'production' || hostname === 'localhost' || hostname === '127.0.0.1') {
-            tenant = await Tenant.findOne({ isActive: true });
+
+        // أولوية الأمان: لو المستخدم مسجّل دخول، لا يُسمح بهيدر يشير لمنشأة أخرى
+        if (decodedToken && decodedToken.tenantId) {
+            const userTenant = await Tenant.findById(decodedToken.tenantId);
+            if (!userTenant) {
+                return res.status(404).json({ error: 'المنشأة المرتبطة بالحساب غير موجودة في النظام.' });
+            }
+            if (subdomain && !RESERVED_SUBDOMAINS.includes(subdomain) && userTenant.subdomain !== subdomain) {
+                return res.status(403).json({
+                    code: 'TENANT_MISMATCH',
+                    error: 'غير مصرح لك بالوصول إلى بيانات منشأة أخرى'
+                });
+            }
+            tenant = userTenant;
+        } else if (subdomain && !RESERVED_SUBDOMAINS.includes(subdomain)) {
+            tenant = await Tenant.findOne({ subdomain });
         }
 
         if (!tenant) {
@@ -60,13 +96,21 @@ export const resolveTenant = async(req, res, next) => {
         req.tenant = tenant;
         req.tenantId = tenant._id;
 
-        // استثناء مسارات الاشتراكات والدفع دائماً
+        // 4. فحص التجميد الإداري قبل السماح بأي مسار (مع السماح فقط بفحص حالة الاشتراك أو إرسال إيصال الدفع لإعادة التفعيل)
+        const generalStatus = (tenant.subscription && tenant.subscription.status) ? tenant.subscription.status : 'trial';
+        const isSuspended = !tenant.isActive || generalStatus === 'suspended';
+
         if (req.path.startsWith('/api/v1/subscriptions')) {
+            if (isSuspended && req.path === '/api/v1/subscriptions/start-trial') {
+                return res.status(403).json({
+                    code: 'TENANT_SUSPENDED',
+                    error: 'حساب المنشأة موقوف إدارياً. يرجى التواصل مع الإدارة أو إرسال إيصال السداد.'
+                });
+            }
             return next();
         }
-        // 4. الحظر الفوري إذا كانت المنشأة مجمدة إدارياً
-        const generalStatus = (tenant.subscription && tenant.subscription.status) ? tenant.subscription.status : 'trial';
-        if (!tenant.isActive || generalStatus === 'suspended') {
+
+        if (isSuspended) {
             return res.status(403).json({
                 code: 'TENANT_SUSPENDED',
                 error: 'حساب المنشأة موقوف إدارياً. يرجى سداد الاشتراك لاستئناف العمل.',
@@ -77,16 +121,23 @@ export const resolveTenant = async(req, res, next) => {
 
         const now = new Date();
 
-        // 5. فحص اشتراك كاشير المطاعم (POS) بشكل مستقل تماماً
+        // 5. فحص اشتراك نظام إدارة صالات الألعاب (SARH Lounge)
+        if (req.path.startsWith('/api/v1/lounge')) {
+            const loungeSub = tenant.subscriptions && tenant.subscriptions.lounge;
+            if (!isModuleSubscriptionValid(loungeSub, now)) {
+                return res.status(403).json({
+                    code: 'LOUNGE_MODULE_LOCKED',
+                    appModule: 'lounge',
+                    error: 'اشتراك نظام صَرْح Lounge غير مفعل أو انتهت صلاحيته.',
+                    requiresPayment: true
+                });
+            }
+        }
+
+        // 6. فحص الأنظمة المؤجلة (فقط عند تفعيلها)
         if (req.path.startsWith('/api/v1/pos')) {
             const posSub = tenant.subscriptions && tenant.subscriptions.pos;
-            const isPosValid = posSub && (
-                (posSub.status === 'active' && (!posSub.expiresAt || new Date(posSub.expiresAt) >= now)) ||
-                (posSub.status === 'trial' && (!posSub.trialEndsAt || new Date(posSub.trialEndsAt) >= now)) ||
-                (posSub.status === 'pending_approval' && (!posSub.graceEndsAt || new Date(posSub.graceEndsAt) >= now))
-            );
-
-            if (!isPosValid) {
+            if (!isModuleSubscriptionValid(posSub, now)) {
                 return res.status(403).json({
                     code: 'POS_MODULE_LOCKED',
                     appModule: 'pos',
@@ -96,16 +147,9 @@ export const resolveTenant = async(req, res, next) => {
             }
         }
 
-        // 6. فحص اشتراك كاشير الملابس والتجزئة (Retail) بشكل مستقل تماماً
         if (req.path.startsWith('/api/v1/retail')) {
             const retailSub = tenant.subscriptions && tenant.subscriptions.retail;
-            const isRetailValid = retailSub && (
-                (retailSub.status === 'active' && (!retailSub.expiresAt || new Date(retailSub.expiresAt) >= now)) ||
-                (retailSub.status === 'trial' && (!retailSub.trialEndsAt || new Date(retailSub.trialEndsAt) >= now)) ||
-                (retailSub.status === 'pending_approval' && (!retailSub.graceEndsAt || new Date(retailSub.graceEndsAt) >= now))
-            );
-
-            if (!isRetailValid) {
+            if (!isModuleSubscriptionValid(retailSub, now)) {
                 return res.status(403).json({
                     code: 'RETAIL_MODULE_LOCKED',
                     appModule: 'retail',
@@ -114,25 +158,10 @@ export const resolveTenant = async(req, res, next) => {
                 });
             }
         }
-        if (req.path.startsWith('/api/v1/lounge')) {
-            const loungeSub = tenant.subscriptions && tenant.subscriptions.lounge;
-            const isLoungeValid = loungeSub && (
-                (loungeSub.status === 'active' && (!loungeSub.expiresAt || new Date(loungeSub.expiresAt) >= now)) ||
-                (loungeSub.status === 'trial' && (!loungeSub.trialEndsAt || new Date(loungeSub.trialEndsAt) >= now)) ||
-                (loungeSub.status === 'pending_approval' && (!loungeSub.graceEndsAt || new Date(loungeSub.graceEndsAt) >= now))
-            );
 
-            if (!isLoungeValid) {
-                return res.status(403).json({
-                    code: 'LOUNGE_MODULE_LOCKED',
-                    appModule: 'lounge',
-                    error: 'اشتراك نظام إدارة صالات الألعاب غير مفعل أو انتهت صلاحيته.',
-                    requiresPayment: true
-                });
-            }
-        }
         next();
     } catch (error) {
-        return res.status(500).json({ error: 'خطأ داخلي في فحص المنشأة', details: error.message });
+        console.error('resolveTenant Error:', error);
+        return res.status(500).json({ error: 'خطأ داخلي في فحص المنشأة' });
     }
 };

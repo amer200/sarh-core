@@ -1,17 +1,18 @@
 // src/modules/tenant/tenantController.js
+import bcrypt from 'bcryptjs';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
-import Affiliate from '../../models/Affiliate.js';
-import { getTenantConnection } from '../../tenant_db/connectionManager.js';
-import Order from '../../models/Order.js';
-import Shift from '../../models/Shift.js';
-import Product from '../../models/Product.js';
 import PaymentProof from '../../models/PaymentProof.js';
-import RetailSale from '../retail/models/RetailSale.js';
-import RetailBranch from '../retail/models/RetailBranch.js';
-import LoungeSession from '../lounge/models/LoungeSession.js'; // ✅ استيراد موديل جلسات الصالة
+import LoungeSession from '../lounge/models/LoungeSession.js';
+import LoungeShift from '../lounge/models/LoungeShift.js';
+import LoungeProduct from '../lounge/models/LoungeProduct.js';
+import { signToken } from '../auth/authController.js';
 
-export const registerTenant = async(req, res) => {
+const RESERVED_SUBDOMAINS = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app', 'programs', 'lounge'];
+const SUBDOMAIN_REGEX = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
+
+export const registerTenant = async (req, res) => {
+    let createdTenant = null;
     try {
         const {
             tenantName,
@@ -20,115 +21,168 @@ export const registerTenant = async(req, res) => {
             email,
             password,
             phone,
-            country,
-            activityType,
-            referralCode
-        } = req.body;
+            country
+        } = req.body || {};
+
+        if (
+            typeof subdomain !== 'string' ||
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            typeof name !== 'string' ||
+            !name.trim()
+        ) {
+            return res.status(400).json({ error: 'يرجى إكمال كافة الحقول الأساسية المطلوبة' });
+        }
 
         const cleanSubdomain = subdomain.toLowerCase().trim();
-        const existingTenant = await Tenant.findOne({ subdomain: cleanSubdomain });
+        const cleanEmail = email.toLowerCase().trim();
+        const cleanName = name.trim();
+        const cleanTenantName = (typeof tenantName === 'string' && tenantName.trim()) ? tenantName.trim() : cleanName;
+
+        if (!SUBDOMAIN_REGEX.test(cleanSubdomain)) {
+            return res.status(400).json({
+                error: 'اسم النطاق يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية صغيرة وأرقام وشرطة فقط)'
+            });
+        }
+
+        if (RESERVED_SUBDOMAINS.includes(cleanSubdomain)) {
+            return res.status(400).json({ error: 'هذا النطاق محجوز للنظام، يرجى اختيار اسم آخر' });
+        }
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح' });
+        }
+
+        if (password.length < 6) {
+            return res.status(400).json({ error: 'كلمة المرور يجب أن لا تقل عن 6 أحرف' });
+        }
+
+        const [existingTenant, existingUser] = await Promise.all([
+            Tenant.findOne({ subdomain: cleanSubdomain }),
+            User.findOne({ email: cleanEmail })
+        ]);
+
         if (existingTenant) {
             return res.status(400).json({ error: 'اسم النطاق محجوز بالفعل، يرجى اختيار اسم آخر' });
         }
 
-        const existingUser = await User.findOne({ email: email.toLowerCase().trim() });
         if (existingUser) {
             return res.status(400).json({ error: 'البريد الإلكتروني مسجل مسبقاً' });
-        }
-
-        let matchedAffiliate = null;
-        if (referralCode) {
-            matchedAffiliate = await Affiliate.findOne({
-                referralCode: referralCode.toUpperCase().trim(),
-                status: 'active'
-            });
         }
 
         const trialDays = 7;
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + trialDays);
 
-        // ✅ شمول lounge لضمان تفعيل التجربة المجانية للنشاط الصحيح
-        const targetModule = activityType && ['pos', 'retail', 'fleet', 'lounge'].includes(activityType) ?
-            activityType :
-            'pos';
+        // v1 موجه بالكامل لنظام صَرْح Lounge
+        const targetModule = 'lounge';
+        const hashedDefaultPin = await bcrypt.hash('1234', 10);
 
-        const newTenant = await Tenant.create({
-            name: tenantName || name,
+        createdTenant = await Tenant.create({
+            name: cleanTenantName,
             subdomain: cleanSubdomain,
-            email: email.toLowerCase().trim(),
-            phone,
-            country: country || 'EG',
-            affiliateId: matchedAffiliate ? matchedAffiliate._id : null,
-            allowedModules: [targetModule], // ✅ ترخيص النظام المختار
+            email: cleanEmail,
+            phone: typeof phone === 'string' ? phone.trim() : '',
+            country: typeof country === 'string' && country.trim() ? country.trim() : 'EG',
+            currency: 'ج.م',
+            taxRate: 0,
+            loungePin: hashedDefaultPin,
+            allowedModules: [targetModule],
+            subscription: {
+                status: 'trial',
+                plan: 'trial',
+                trialEndsAt: expiresAt,
+                expiresAt
+            },
             subscriptions: {
-                [targetModule]: {
+                lounge: {
                     status: 'trial',
                     plan: 'trial',
                     trialEndsAt: expiresAt,
-                    expiresAt: expiresAt
+                    expiresAt
                 }
             }
         });
 
-        await User.create({
-            name: name,
-            email: email.toLowerCase().trim(),
+        const newUser = await User.create({
+            name: cleanName,
+            email: cleanEmail,
             password,
             role: 'TENANT_OWNER',
-            tenantId: newTenant._id
+            tenantId: createdTenant._id
         });
 
-        // تهيئة الاتصال بقاعدة بيانات المنشأة السحابية
-        await getTenantConnection(cleanSubdomain);
+        const token = signToken(newUser._id, newUser.role, createdTenant._id);
 
         res.status(201).json({
             status: 'success',
-            message: 'تم إنشاء المنشأة وتفعيل الفترة التجريبية بنجاح',
+            message: 'تم إنشاء الصالة وتفعيل التجربة المجانية لمدة 7 أيام بنجاح',
+            token,
             data: {
-                tenantId: newTenant._id,
-                subdomain: newTenant.subdomain,
-                workspaceUrl: `https://${newTenant.subdomain}.sarh.cloud`,
+                token,
+                tenantId: createdTenant._id,
+                subdomain: createdTenant.subdomain,
+                workspaceUrl: `https://${createdTenant.subdomain}.sarh.cloud`,
                 activeModule: targetModule,
-                expiresAt: expiresAt,
-                referredBy: matchedAffiliate ? matchedAffiliate.fullName : null
+                expiresAt,
+                user: {
+                    id: newUser._id,
+                    name: newUser.name,
+                    email: newUser.email,
+                    role: newUser.role,
+                    tenantId: {
+                        _id: createdTenant._id,
+                        name: createdTenant.name,
+                        subdomain: createdTenant.subdomain,
+                        currency: createdTenant.currency
+                    }
+                }
             }
         });
-
     } catch (error) {
+        // تنظيف المنشأة اليتيمة إذا فشل إنشاء المستخدم
+        if (createdTenant && createdTenant._id) {
+            await Tenant.findByIdAndDelete(createdTenant._id).catch(() => null);
+        }
         console.error('Register Tenant Error:', error);
-        res.status(500).json({ error: 'فشل في إتمام عملية التسجيل، يرجى المحاولة لاحقاً', details: error.message });
+        res.status(500).json({ error: 'فشل في إتمام عملية التسجيل، يرجى المحاولة لاحقاً' });
     }
 };
 
-export const checkSubdomainAvailability = async(req, res) => {
+export const checkSubdomainAvailability = async (req, res) => {
     try {
         const { subdomain } = req.query;
 
-        if (!subdomain) {
+        if (typeof subdomain !== 'string' || !subdomain.trim()) {
             return res.status(400).json({ error: 'يرجى إدخال اسم النطاق للفحص' });
         }
 
         const cleanSubdomain = subdomain.toLowerCase().trim();
-        const reservedWords = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app'];
 
-        if (reservedWords.includes(cleanSubdomain)) {
+        if (!SUBDOMAIN_REGEX.test(cleanSubdomain)) {
+            return res.status(200).json({
+                available: false,
+                message: 'النطاق يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية وأرقام فقط)'
+            });
+        }
+
+        if (RESERVED_SUBDOMAINS.includes(cleanSubdomain)) {
             return res.status(200).json({ available: false, message: 'هذا النطاق محجوز للنظام' });
         }
 
         const existingTenant = await Tenant.findOne({ subdomain: cleanSubdomain });
-
         if (existingTenant) {
             return res.status(200).json({ available: false, message: 'اسم النطاق غير متاح' });
         }
 
         res.status(200).json({ available: true, message: 'اسم النطاق متاح للاستخدام' });
     } catch (error) {
-        res.status(500).json({ error: 'فشل في فحص النطاق', details: error.message });
+        console.error('checkSubdomainAvailability Error:', error);
+        res.status(500).json({ error: 'فشل في فحص النطاق' });
     }
 };
 
-export const getDashboardOverview = async(req, res) => {
+export const getDashboardOverview = async (req, res) => {
     try {
         let tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
         let tenant = null;
@@ -137,14 +191,13 @@ export const getDashboardOverview = async(req, res) => {
             tenant = await Tenant.findById(tenantId);
         }
 
-        // دعم السوبر أدمن إذا دخل المعاينة بالنطاق أو المعرّف
         if (!tenant && req.user && req.user.role === 'SUPER_ADMIN') {
             const querySubdomain = req.query.subdomain || req.headers['x-tenant-subdomain'];
             const queryTenantId = req.query.tenantId;
 
             if (queryTenantId) {
                 tenant = await Tenant.findById(queryTenantId);
-            } else if (querySubdomain) {
+            } else if (typeof querySubdomain === 'string' && querySubdomain.trim()) {
                 tenant = await Tenant.findOne({ subdomain: querySubdomain.toLowerCase().trim() });
             }
             if (tenant) tenantId = tenant._id;
@@ -157,31 +210,18 @@ export const getDashboardOverview = async(req, res) => {
         const startOfDay = new Date();
         startOfDay.setHours(0, 0, 0, 0);
 
-        // 1. مبيعات وفواتير وجلسات اليوم المجمعة من كافة الأنظمة (POS + Retail + Lounge)
-        const [posTodayOrders, retailTodaySales, loungeTodaySessions] = await Promise.all([
-            Order.find({ tenantId, createdAt: { $gte: startOfDay } }),
-            RetailSale.find({ tenantId, createdAt: { $gte: startOfDay } }).catch(() => []),
-            LoungeSession.find({ tenantId, status: 'closed', endTime: { $gte: startOfDay } }).catch(() => [])
+        const [loungeTodaySessions, activeShift, lowStockCount, paymentProofs] = await Promise.all([
+            LoungeSession.find({ tenantId, status: 'closed', endTime: { $gte: startOfDay } }).catch(() => []),
+            LoungeShift.findOne({ tenantId, status: 'open' }).catch(() => null),
+            LoungeProduct.countDocuments({ tenantId, isActive: true, isCountable: true, stock: { $lte: 5 } }).catch(() => 0),
+            PaymentProof.find({ tenantId }).sort({ createdAt: -1 }).limit(10)
         ]);
 
-        const posRevenue = posTodayOrders.reduce((acc, order) => {
-            const amt = (order.financials && order.financials.totalAmount) ? order.financials.totalAmount : 0;
-            return acc + amt;
-        }, 0);
+        const totalRevenueToday = Number(
+            loungeTodaySessions.reduce((sum, s) => sum + (s.totalPrice || 0), 0).toFixed(2)
+        );
+        const totalOrdersToday = loungeTodaySessions.length;
 
-        const retailRevenue = retailTodaySales.reduce((acc, sale) => {
-            return acc + (sale.grandTotal || 0);
-        }, 0);
-
-        const loungeRevenue = loungeTodaySessions.reduce((sum, s) => {
-            return sum + (s.totalPrice || 0);
-        }, 0);
-
-        const totalRevenueToday = Number((posRevenue + retailRevenue + loungeRevenue).toFixed(2));
-        const totalOrdersToday = posTodayOrders.length + retailTodaySales.length + loungeTodaySessions.length;
-
-        // 2. حالة الشيفت المفتوح (POS)
-        const activeShift = await Shift.findOne({ tenantId, status: 'open' });
         let shiftAlert = null;
         if (activeShift) {
             const shiftHours = (Date.now() - new Date(activeShift.openedAt).getTime()) / (1000 * 60 * 60);
@@ -195,52 +235,17 @@ export const getDashboardOverview = async(req, res) => {
             };
         }
 
-        // 3. نواقص المخزن
-        const lowStockCount = await Product.countDocuments({
-            tenantId,
-            isActive: true,
-            $expr: { $lte: ['$stockQuantity', '$minStockAlert'] }
-        });
-
-        // 4. الحصص المصرح بها
-        const branchCount = await RetailBranch.countDocuments({ tenantId, isActive: true }).catch(() => 1);
-        const quotas = {
-            maxBranches: tenant.maxBranches || 1,
-            currentBranches: Math.max(1, branchCount),
-            maxCashiers: tenant.maxCashiers || 1,
-            allowedModules: tenant.allowedModules || ['pos']
-        };
-
-        // 5. سجل آخر إيصالات سداد خاصة بهذه المنشأة
-        const paymentProofs = await PaymentProof.find({ tenantId })
-            .sort({ createdAt: -1 })
-            .limit(10);
-
-        // 6. الحساب الزمني الدقيق للاشتراكات المنفصلة
         const now = new Date();
-        const apps = ['pos', 'retail', 'fleet', 'lounge'];
-        const subscriptionsData = {};
+        const sub = (tenant.subscriptions && tenant.subscriptions.lounge) ? tenant.subscriptions.lounge : { status: 'inactive' };
+        const expiryDate = sub.expiresAt ? new Date(sub.expiresAt) : sub.trialEndsAt ? new Date(sub.trialEndsAt) : null;
+        const daysLeft = expiryDate
+            ? Math.max(0, Math.ceil((expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)))
+            : 0;
 
-        apps.forEach(app => {
-            const sub = (tenant.subscriptions && tenant.subscriptions[app]) ? tenant.subscriptions[app] : { status: 'inactive' };
-            const expiryDate = sub.expiresAt ? new Date(sub.expiresAt) : sub.trialEndsAt ? new Date(sub.trialEndsAt) : null;
-            let daysLeft = 0;
-            if (expiryDate) {
-                daysLeft = Math.max(0, Math.ceil((expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
-            }
-
-            const isValid = (sub.status === 'active' && expiryDate && expiryDate > now) ||
-                (sub.status === 'trial' && expiryDate && expiryDate > now) ||
-                (sub.status === 'pending_approval' && sub.graceEndsAt && new Date(sub.graceEndsAt) > now);
-
-            subscriptionsData[app] = {
-                status: sub.status || 'inactive',
-                plan: sub.plan || 'none',
-                daysLeft,
-                expiryDate: expiryDate ? expiryDate.toISOString() : null,
-                isBlocked: !isValid
-            };
-        });
+        const isValid =
+            (sub.status === 'active' && expiryDate && expiryDate > now) ||
+            (sub.status === 'trial' && expiryDate && expiryDate > now) ||
+            (sub.status === 'pending_approval' && sub.graceEndsAt && new Date(sub.graceEndsAt) > now);
 
         res.status(200).json({
             status: 'success',
@@ -257,13 +262,26 @@ export const getDashboardOverview = async(req, res) => {
                     lowStockCount,
                     activeShift: shiftAlert
                 },
-                quotas,
-                subscriptions: subscriptionsData,
+                quotas: {
+                    maxBranches: tenant.maxBranches || 1,
+                    currentBranches: 1,
+                    maxCashiers: tenant.maxCashiers || 1,
+                    allowedModules: tenant.allowedModules || ['lounge']
+                },
+                subscriptions: {
+                    lounge: {
+                        status: sub.status || 'inactive',
+                        plan: sub.plan || 'none',
+                        daysLeft,
+                        expiryDate: expiryDate ? expiryDate.toISOString() : null,
+                        isBlocked: !isValid
+                    }
+                },
                 paymentProofs
             }
         });
     } catch (error) {
         console.error('getDashboardOverview Error:', error);
-        res.status(500).json({ error: 'فشل استخراج مؤشرات لوحة التحكم', details: error.message });
+        res.status(500).json({ error: 'فشل استخراج مؤشرات لوحة التحكم' });
     }
 };

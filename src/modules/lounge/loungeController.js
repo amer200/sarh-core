@@ -1,30 +1,113 @@
 // src/modules/lounge/loungeController.js
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 import LoungeRoom from './models/LoungeRoom.js';
 import LoungeSession from './models/LoungeSession.js';
 import LoungeShift from './models/LoungeShift.js';
 import LoungeProduct from './models/LoungeProduct.js';
 import LoungeRefund from './models/LoungeRefund.js';
+import LoungeDirectOrder from './models/LoungeDirectOrder.js';
 import Tenant from '../../models/Tenant.js';
+import User from '../../models/User.js';
+
+const getTenantId = (req) => req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+
+const isValidObjectId = (val) => typeof val === 'string' && mongoose.Types.ObjectId.isValid(val) && String(new mongoose.Types.ObjectId(val)) === val;
+
+const signLoungeManagerToken = (tenantId, userId) => {
+    return jwt.sign(
+        { type: 'LOUNGE_MANAGER', tenantId: String(tenantId), userId: String(userId) },
+        process.env.JWT_SECRET,
+        { expiresIn: '30m' }
+    );
+};
+
+const isBcryptHash = (val) => typeof val === 'string' && /^\$2[aby]\$\d{2}\$/.test(val);
+
+const round2 = (n) => Number((Number(n) || 0).toFixed(2));
+
+// تحديث ذري لأرصدة الوردية لمنع فقدان أي مبيعات عند الطلبات المتزامنة
+const incrementShiftTotals = async (shiftId, tenantId, deltas) => {
+    if (!shiftId) return null;
+    const inc = {};
+    if (deltas.timeSales) inc.timeSales = round2(deltas.timeSales);
+    if (deltas.ordersSales) inc.ordersSales = round2(deltas.ordersSales);
+    if (deltas.directCafeSales) inc.directCafeSales = round2(deltas.directCafeSales);
+    if (deltas.totalSales) inc.totalSales = round2(deltas.totalSales);
+    if (deltas.totalHoursBilled) inc.totalHoursBilled = Number(deltas.totalHoursBilled.toFixed(2));
+    if (deltas.expectedCash) inc.expectedCash = round2(deltas.expectedCash);
+
+    if (Object.keys(inc).length === 0) return null;
+    return await LoungeShift.findOneAndUpdate(
+        { _id: shiftId, tenantId },
+        { $inc: inc },
+        { new: true }
+    );
+};
+
+// خصم ذري للمخزون مع التحقق الصارم من توافر الرصيد (يمنع البيع على المكشوف)
+const deductProductStockAtomic = async (productId, tenantId, qty) => {
+    if (!isValidObjectId(String(productId))) return { product: null, deducted: false };
+
+    const product = await LoungeProduct.findOne({ _id: productId, tenantId, isActive: true });
+    if (!product) {
+        return { error: 'الصنف غير موجود في المنيو' };
+    }
+
+    if (!product.isCountable) {
+        return { product, deducted: false };
+    }
+
+    const updated = await LoungeProduct.findOneAndUpdate(
+        { _id: product._id, tenantId, isActive: true, isCountable: true, stock: { $gte: qty } },
+        { $inc: { stock: -qty } },
+        { new: true }
+    );
+
+    if (!updated) {
+        return { error: `المخزون غير كافٍ للصنف (${product.name}) — المتاح: ${product.stock}` };
+    }
+
+    return { product: updated, deducted: true };
+};
+
+// إرجاع ذري للمخزون
+const restoreProductStockAtomic = async (productId, tenantId, qty) => {
+    if (!productId || !isValidObjectId(String(productId)) || qty <= 0) return;
+    await LoungeProduct.findOneAndUpdate(
+        { _id: productId, tenantId, isCountable: true },
+        { $inc: { stock: qty } }
+    );
+};
+
 // ==========================================
 // 1. ورديات الصالة المستقلة (Lounge Shifts)
 // ==========================================
 
-export const getCurrentLoungeShift = async(req, res) => {
+export const getCurrentLoungeShift = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const tenantId = getTenantId(req);
         if (!tenantId) return res.status(400).json({ error: 'تعذر تحديد هوية المنشأة' });
 
         const shift = await LoungeShift.findOne({ tenantId, status: 'open' });
         res.status(200).json({ status: 'success', data: shift || null });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب وردية الصالة', details: error.message });
+        console.error('getCurrentLoungeShift Error:', error);
+        res.status(500).json({ error: 'فشل جلب وردية الصالة' });
     }
 };
 
-export const openLoungeShift = async(req, res) => {
+export const openLoungeShift = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { cashierName, openingCash = 0 } = req.body;
+        const tenantId = getTenantId(req);
+        if (!tenantId) return res.status(400).json({ error: 'تعذر تحديد هوية المنشأة' });
+
+        const { cashierName, openingCash = 0 } = req.body || {};
+        const numericOpening = Number(openingCash);
+        if (!Number.isFinite(numericOpening) || numericOpening < 0 || numericOpening > 1000000) {
+            return res.status(400).json({ error: 'الرصيد الافتتاحي بالدرج يجب أن يكون رقماً صحيحاً (0 أو أكبر)' });
+        }
 
         const existingShift = await LoungeShift.findOne({ tenantId, status: 'open' });
         if (existingShift) {
@@ -37,43 +120,101 @@ export const openLoungeShift = async(req, res) => {
 
         const count = await LoungeShift.countDocuments({ tenantId });
         const shiftNumber = `LSH-${String(count + 1).padStart(4, '0')}`;
+        const cleanCashier = typeof cashierName === 'string' && cashierName.trim()
+            ? cashierName.trim().slice(0, 80)
+            : 'كاشير الصالة';
 
         const shift = await LoungeShift.create({
             tenantId,
-            cashierName: cashierName || 'كاشير الصالة',
+            cashierName: cleanCashier,
             shiftNumber,
-            openingCash: Number(openingCash) || 0,
-            expectedCash: Number(openingCash) || 0,
+            openingCash: round2(numericOpening),
+            expectedCash: round2(numericOpening),
             status: 'open'
         });
 
         res.status(201).json({ status: 'success', data: shift });
     } catch (error) {
-        res.status(500).json({ error: 'فشل فتح وردية الصالة', details: error.message });
+        // تعامل سلس مع التزامن عند وجود فهرس فريد للوردية المفتوحة
+        if (error && error.code === 11000) {
+            const tenantId = getTenantId(req);
+            const openShift = await LoungeShift.findOne({ tenantId, status: 'open' });
+            if (openShift) {
+                return res.status(200).json({
+                    status: 'success',
+                    message: 'يوجد وردية صالة مفتوحة بالفعل',
+                    data: openShift
+                });
+            }
+        }
+        console.error('openLoungeShift Error:', error);
+        res.status(500).json({ error: 'فشل فتح وردية الصالة' });
     }
 };
 
-export const closeLoungeShift = async(req, res) => {
+export const closeLoungeShift = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { shiftId, actualCash = 0, notes = '' } = req.body;
+        const tenantId = getTenantId(req);
+        if (!tenantId) return res.status(400).json({ error: 'تعذر تحديد هوية المنشأة' });
 
-        const filter = shiftId ? { _id: shiftId, tenantId, status: 'open' } : { tenantId, status: 'open' };
+        const { shiftId, actualCash = 0, notes = '', forceClose = false } = req.body || {};
 
-        const shift = await LoungeShift.findOne(filter);
-        if (!shift) {
+        const numericActual = Number(actualCash);
+        if (!Number.isFinite(numericActual) || numericActual < 0 || numericActual > 10000000) {
+            return res.status(400).json({ error: 'مبلغ الكاش الفعلي غير صالح' });
+        }
+
+        // منع تقفيل الوردية إذا كانت هناك غرف لا تزال شغالة (إلا بطلب forceClose إداري)
+        if (!forceClose) {
+            const activeRoomsCount = await LoungeSession.countDocuments({
+                tenantId,
+                status: 'active'
+            });
+            if (activeRoomsCount > 0) {
+                return res.status(409).json({
+                    code: 'ACTIVE_SESSIONS_EXIST',
+                    activeRoomsCount,
+                    error: `لا يمكن تقفيل الوردية وهناك (${activeRoomsCount}) غرفة لا تزال شغالة. يرجى إيقاف ومحاسبة كافة الغرف أولاً.`
+                });
+            }
+        }
+
+        const filter = shiftId && isValidObjectId(String(shiftId))
+            ? { _id: shiftId, tenantId, status: 'open' }
+            : { tenantId, status: 'open' };
+
+        // قراءة مبدئية للوردية ثم إغلاق ذري يمنع الإغلاق المزدوج
+        const openShift = await LoungeShift.findOne(filter);
+        if (!openShift) {
             return res.status(404).json({ error: 'لا توجد وردية صالة مفتوحة حالياً لإغلاقها' });
         }
 
-        const actual = Number(actualCash) || 0;
-        const difference = actual - (shift.expectedCash || 0);
+        const closedAt = new Date();
+        const difference = round2(numericActual - (openShift.expectedCash || 0));
 
-        shift.actualCash = actual;
-        shift.difference = Number(difference.toFixed(2));
-        shift.notes = notes;
-        shift.status = 'closed';
-        shift.closedAt = new Date();
-        await shift.save();
+        const shift = await LoungeShift.findOneAndUpdate(
+            { _id: openShift._id, tenantId, status: 'open' },
+            {
+                $set: {
+                    actualCash: round2(numericActual),
+                    difference,
+                    notes: typeof notes === 'string' ? notes.trim().slice(0, 500) : '',
+                    status: 'closed',
+                    closedAt
+                }
+            },
+            { new: true }
+        );
+
+        if (!shift) {
+            return res.status(409).json({ error: 'تم تقفيل هذه الوردية بالفعل' });
+        }
+
+        const pendingRefundsCount = await LoungeRefund.countDocuments({
+            tenantId,
+            shiftId: shift._id,
+            status: 'pending'
+        });
 
         res.status(200).json({
             status: 'success',
@@ -83,15 +224,16 @@ export const closeLoungeShift = async(req, res) => {
                     shiftNumber: shift.shiftNumber,
                     cashierName: shift.cashierName,
                     openedAt: shift.openedAt,
-                    closedAt: shift.closedAt
+                    closedAt: shift.closedAt,
+                    pendingRefundsCount
                 },
                 financialSummary: {
-                    openingCash: shift.openingCash,
+                    openingCash: shift.openingCash || 0,
                     timeSales: shift.timeSales || 0,
                     ordersSales: shift.ordersSales || 0,
                     directCafeSales: shift.directCafeSales || 0,
                     totalSales: shift.totalSales || 0,
-                    totalHoursBilled: shift.totalHoursBilled || 0,
+                    totalHoursBilled: Number((shift.totalHoursBilled || 0).toFixed(1)),
                     expectedCash: shift.expectedCash || 0,
                     actualCash: shift.actualCash || 0,
                     difference: shift.difference || 0
@@ -99,17 +241,19 @@ export const closeLoungeShift = async(req, res) => {
             }
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تقفيل وردية الصالة', details: error.message });
+        console.error('closeLoungeShift Error:', error);
+        res.status(500).json({ error: 'فشل تقفيل وردية الصالة' });
     }
 };
 
-export const getLoungeShiftsHistory = async(req, res) => {
+export const getLoungeShiftsHistory = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
+        const tenantId = getTenantId(req);
         const shifts = await LoungeShift.find({ tenantId, status: 'closed' }).sort({ closedAt: -1 }).limit(30);
         res.status(200).json({ status: 'success', data: shifts });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب سجل الورديات', details: error.message });
+        console.error('getLoungeShiftsHistory Error:', error);
+        res.status(500).json({ error: 'فشل جلب سجل الورديات' });
     }
 };
 
@@ -117,37 +261,44 @@ export const getLoungeShiftsHistory = async(req, res) => {
 // 2. الغرف والأجهزة وتشغيل الجلسات
 // ==========================================
 
-export const getRoomsWithActiveSessions = async(req, res) => {
+export const getRoomsWithActiveSessions = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = getTenantId(req);
+        if (!tenantId) return res.status(400).json({ error: 'تعذر تحديد هوية المنشأة' });
+
         let rooms = await LoungeRoom.find({ tenantId, isActive: true }).sort({ createdAt: 1 });
 
+        // زرع غرف افتراضية فقط لو الصالة جديدة ولم تُنشئ أي غرفة من قبل (ولا تعيد الزرع بعد الحذف)
         if (rooms.length === 0) {
-            rooms = await LoungeRoom.insertMany([{
-                    tenantId,
-                    name: 'غرفة 1 (PS4)',
-                    deviceType: 'PS',
-                    supportsPS4: true,
-                    supportsPS5: false,
-                    rates: { ps4Single: 25, ps4Multi: 35, ps5Single: 45, ps5Multi: 60, simPrice: 60 }
-                },
-                {
-                    tenantId,
-                    name: 'غرفة VIP (PS4 + PS5)',
-                    deviceType: 'PS',
-                    supportsPS4: true,
-                    supportsPS5: true,
-                    rates: { ps4Single: 30, ps4Multi: 40, ps5Single: 50, ps5Multi: 70, simPrice: 60 }
-                },
-                {
-                    tenantId,
-                    name: 'محاكي قيادة F1',
-                    deviceType: 'SIM',
-                    supportsPS4: false,
-                    supportsPS5: false,
-                    rates: { ps4Single: 20, ps4Multi: 30, ps5Single: 40, ps5Multi: 50, simPrice: 70 }
-                }
-            ]);
+            const totalEverCreated = await LoungeRoom.countDocuments({ tenantId });
+            if (totalEverCreated === 0) {
+                rooms = await LoungeRoom.insertMany([
+                    {
+                        tenantId,
+                        name: 'غرفة 1 (PS4)',
+                        deviceType: 'PS',
+                        supportsPS4: true,
+                        supportsPS5: false,
+                        rates: { ps4Single: 25, ps4Multi: 35, ps5Single: 45, ps5Multi: 60, simPrice: 60 }
+                    },
+                    {
+                        tenantId,
+                        name: 'غرفة VIP (PS4 + PS5)',
+                        deviceType: 'PS',
+                        supportsPS4: true,
+                        supportsPS5: true,
+                        rates: { ps4Single: 30, ps4Multi: 40, ps5Single: 50, ps5Multi: 70, simPrice: 60 }
+                    },
+                    {
+                        tenantId,
+                        name: 'محاكي قيادة F1',
+                        deviceType: 'SIM',
+                        supportsPS4: false,
+                        supportsPS5: false,
+                        rates: { ps4Single: 20, ps4Multi: 30, ps5Single: 40, ps5Multi: 50, simPrice: 70 }
+                    }
+                ]);
+            }
         }
 
         const activeSessions = await LoungeSession.find({
@@ -156,10 +307,12 @@ export const getRoomsWithActiveSessions = async(req, res) => {
         });
 
         const activeSessionMap = {};
-        activeSessions.forEach(session => {
-            const currentInterval = session.intervals.length > 0 ?
-                session.intervals[session.intervals.length - 1] :
-                null;
+        activeSessions.forEach((session) => {
+            const currentInterval = session.intervals.length > 0
+                ? session.intervals[session.intervals.length - 1]
+                : null;
+            const activeCharges = (session.charges || []).filter((c) => c.status !== 'refunded');
+            const chargesTotal = round2(activeCharges.reduce((sum, c) => sum + (Number(c.price) * Number(c.qty || 1)), 0));
 
             activeSessionMap[session.roomId.toString()] = {
                 sessionId: session._id,
@@ -168,61 +321,104 @@ export const getRoomsWithActiveSessions = async(req, res) => {
                 targetMinutes: session.targetMinutes,
                 playMode: currentInterval ? currentInterval.playMode : 'single',
                 status: session.status,
-                chargesCount: session.charges.filter(c => c.status !== 'refunded').length
+                chargesCount: activeCharges.length,
+                chargesTotal
             };
         });
 
-        const result = rooms.map(room => ({
+        const result = rooms.map((room) => ({
             ...room.toObject(),
             session: activeSessionMap[room._id.toString()] || null
         }));
 
         res.status(200).json({ status: 'success', data: result });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب الغرف', details: error.message });
+        console.error('getRoomsWithActiveSessions Error:', error);
+        res.status(500).json({ error: 'فشل جلب الغرف' });
     }
 };
 
-export const saveLoungeRoom = async(req, res) => {
+export const saveLoungeRoom = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const { id, name, deviceType, supportsPS4, supportsPS5, rates } = req.body;
+        const tenantId = getTenantId(req);
+        const { id, name, deviceType = 'PS', supportsPS4, supportsPS5, rates = {} } = req.body || {};
 
-        if (!name) return res.status(400).json({ error: 'اسم الجهاز أو الغرفة مطلوب' });
+        if (typeof name !== 'string' || !name.trim()) {
+            return res.status(400).json({ error: 'اسم الجهاز أو الغرفة مطلوب' });
+        }
 
-        if (id && !id.startsWith('r_')) {
-            const updated = await LoungeRoom.findOneAndUpdate({ _id: id, tenantId }, { name, deviceType, supportsPS4: !!supportsPS4, supportsPS5: !!supportsPS5, rates }, { new: true });
+        const cleanType = ['PS', 'SIM'].includes(deviceType) ? deviceType : 'PS';
+        let ps4Flag = Boolean(supportsPS4);
+        let ps5Flag = Boolean(supportsPS5);
+        if (cleanType === 'PS' && !ps4Flag && !ps5Flag) {
+            return res.status(400).json({ error: 'يجب تحديد دعم PS4 أو PS5 على الأقل لغرفة البلايستيشن' });
+        }
+        if (cleanType === 'SIM') {
+            ps4Flag = false;
+            ps5Flag = false;
+        }
+
+        const cleanRates = {
+            ps4Single: Math.max(0, Number(rates.ps4Single ?? 25) || 0),
+            ps4Multi: Math.max(0, Number(rates.ps4Multi ?? 35) || 0),
+            ps5Single: Math.max(0, Number(rates.ps5Single ?? 45) || 0),
+            ps5Multi: Math.max(0, Number(rates.ps5Multi ?? 60) || 0),
+            simPrice: Math.max(0, Number(rates.simPrice ?? 60) || 0)
+        };
+
+        if (id && isValidObjectId(String(id))) {
+            const updated = await LoungeRoom.findOneAndUpdate(
+                { _id: id, tenantId },
+                { name: name.trim().slice(0, 80), deviceType: cleanType, supportsPS4: ps4Flag, supportsPS5: ps5Flag, rates: cleanRates },
+                { new: true }
+            );
+            if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة' });
             return res.status(200).json({ status: 'success', data: updated });
         }
 
         const created = await LoungeRoom.create({
             tenantId,
-            name,
-            deviceType,
-            supportsPS4: supportsPS4 !== undefined ? !!supportsPS4 : true,
-            supportsPS5: supportsPS5 !== undefined ? !!supportsPS5 : true,
-            rates
+            name: name.trim().slice(0, 80),
+            deviceType: cleanType,
+            supportsPS4: ps4Flag,
+            supportsPS5: ps5Flag,
+            rates: cleanRates
         });
 
         res.status(201).json({ status: 'success', data: created });
     } catch (error) {
-        res.status(500).json({ error: 'فشل حفظ الغرفة', details: error.message });
+        console.error('saveLoungeRoom Error:', error);
+        res.status(500).json({ error: 'فشل حفظ الغرفة' });
     }
 };
 
-export const deleteLoungeRoom = async(req, res) => {
+export const deleteLoungeRoom = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = getTenantId(req);
         const { id } = req.params;
+
+        if (!isValidObjectId(String(id))) {
+            return res.status(400).json({ error: 'معرّف الغرفة غير صالح' });
+        }
+
+        const activeSession = await LoungeSession.findOne({
+            tenantId,
+            roomId: id,
+            status: { $in: ['active', 'pending_void'] }
+        });
+        if (activeSession) {
+            return res.status(409).json({ error: 'لا يمكن حذف غرفة عليها جلسة نشطة حالياً، يرجى إغلاق الجلسة أولاً' });
+        }
 
         await LoungeRoom.findOneAndUpdate({ _id: id, tenantId }, { isActive: false });
         res.status(200).json({ status: 'success', message: 'تم حذف الجهاز بنجاح' });
     } catch (error) {
-        res.status(500).json({ error: 'فشل حذف الجهاز', details: error.message });
+        console.error('deleteLoungeRoom Error:', error);
+        res.status(500).json({ error: 'فشل حذف الجهاز' });
     }
 };
 
-// دالة مساعدة موحدة لحساب تكلفة الوقت والمشاريب لأي جلسة بدقة كاملة
+// دالة موحدة دقيقة لحساب تكلفة الوقت والمشاريب بدون تضخيم فترات التحويل وبإجمالي متطابق 100%
 const calculateSessionBilling = (session, room, now = new Date()) => {
     if (!session.intervals || session.intervals.length === 0) {
         session.intervals = [{
@@ -237,70 +433,87 @@ const calculateSessionBilling = (session, room, now = new Date()) => {
         }
     }
 
-    let totalActualMins = 0;
-    session.intervals.forEach(inv => {
+    // حساب إجمالي الملي ثانية الفعلية بدون تقريب مبكر لكل فترة على حدة
+    let totalMs = 0;
+    const intervalMsList = session.intervals.map((inv) => {
         const startMs = inv.startTime ? new Date(inv.startTime).getTime() : now.getTime();
         const endMs = inv.endTime ? new Date(inv.endTime).getTime() : now.getTime();
-        const m = Math.max(1, Math.ceil((endMs - startMs) / 60000));
-        inv.actualMins = m;
-        totalActualMins += m;
+        const ms = Math.max(1000, endMs - startMs);
+        totalMs += ms;
+        inv.actualMins = Math.max(1, Math.round(ms / 60000));
+        return ms;
     });
 
-    let timeCost = 0;
+    const totalActualMins = Math.max(1, Math.ceil(totalMs / 60000));
+    const targetMins = Number(session.targetMinutes) || 0;
+
     let totalBilledMins = 0;
     const intervalsDetails = [];
 
     if (room && room.deviceType === 'SIM') {
-        totalBilledMins = Math.max(30, Math.ceil((totalActualMins - 5) / 30) * 30);
-        if (totalActualMins <= 5) totalBilledMins = 30;
+        if (targetMins > 0 && totalActualMins <= targetMins + 5) {
+            totalBilledMins = targetMins;
+        } else {
+            totalBilledMins = totalActualMins <= 5
+                ? 30
+                : Math.max(30, Math.ceil((totalActualMins - 5) / 30) * 30);
+        }
 
-        const simRate = (room.rates && room.rates.simPrice) ? room.rates.simPrice : 60;
-        timeCost = (totalBilledMins / 60) * simRate;
+        const simRate = (room.rates && room.rates.simPrice) ? Number(room.rates.simPrice) : 60;
+        const simCost = Math.round((totalBilledMins / 60) * simRate);
 
         intervalsDetails.push({
             mode: 'محاكي قيادة',
             billedMins: totalBilledMins,
-            cost: Math.round(timeCost)
+            cost: simCost
         });
     } else {
-        totalBilledMins = 60;
-        if (totalActualMins >= 75) {
-            totalBilledMins = 60 + Math.floor((totalActualMins - 60 + 15) / 30) * 30;
+        // احترام الوقت المحدد المتفق عليه مع العميل (مع 5 دقائق سماحية لإيقاف الجهاز بعد الجرس)
+        if (targetMins > 0 && totalActualMins <= targetMins + 5) {
+            totalBilledMins = targetMins;
+        } else {
+            totalBilledMins = 60;
+            if (totalActualMins >= 75) {
+                totalBilledMins = 60 + Math.floor((totalActualMins - 60 + 15) / 30) * 30;
+            }
         }
 
-        session.intervals.forEach(inv => {
-            const ratio = totalActualMins > 0 ? (inv.actualMins / totalActualMins) : 0;
-            const billedForInv = Math.round(totalBilledMins * ratio);
-            let rate = 0;
+        let remainingBilledMins = totalBilledMins;
+        session.intervals.forEach((inv, index) => {
+            const isLast = index === session.intervals.length - 1;
+            const ratio = totalMs > 0 ? (intervalMsList[index] / totalMs) : (1 / session.intervals.length);
+            const billedForInv = isLast ? Math.max(0, remainingBilledMins) : Math.round(totalBilledMins * ratio);
+            remainingBilledMins -= billedForInv;
 
+            let rate = 0;
             if (session.consoleType === 'PS4') {
-                rate = inv.playMode === 'multi' ?
-                    ((room && room.rates && room.rates.ps4Multi) ? room.rates.ps4Multi : 30) :
-                    ((room && room.rates && room.rates.ps4Single) ? room.rates.ps4Single : 20);
+                rate = inv.playMode === 'multi'
+                    ? ((room && room.rates && room.rates.ps4Multi) ? Number(room.rates.ps4Multi) : 30)
+                    : ((room && room.rates && room.rates.ps4Single) ? Number(room.rates.ps4Single) : 20);
             } else {
-                rate = inv.playMode === 'multi' ?
-                    ((room && room.rates && room.rates.ps5Multi) ? room.rates.ps5Multi : 50) :
-                    ((room && room.rates && room.rates.ps5Single) ? room.rates.ps5Single : 40);
+                rate = inv.playMode === 'multi'
+                    ? ((room && room.rates && room.rates.ps5Multi) ? Number(room.rates.ps5Multi) : 50)
+                    : ((room && room.rates && room.rates.ps5Single) ? Number(room.rates.ps5Single) : 40);
             }
 
-            const cost = ((totalBilledMins * ratio) / 60) * (rate || 0);
-            timeCost += cost;
+            const cost = Math.round((billedForInv / 60) * (rate || 0));
             inv.billedMins = billedForInv;
-            inv.cost = Math.round(cost);
+            inv.cost = cost;
 
             intervalsDetails.push({
                 mode: inv.playMode === 'multi' ? 'Multi' : 'فردي',
                 billedMins: billedForInv,
-                cost: Math.round(cost)
+                cost
             });
         });
     }
 
-    const roundedTimeCost = Math.round(timeCost);
-    const activeCharges = (session.charges || []).filter(c => c.status === 'active');
-    const ordersCost = activeCharges.reduce((sum, c) => sum + (c.price * (c.qty || 1)), 0);
-    const finalTotal = roundedTimeCost + ordersCost;
-    const billedHours = Number((totalBilledMins / 60).toFixed(1));
+    // تطابق 100% بين مجموع سطور الإيصال وإجمالي الوقت
+    const roundedTimeCost = intervalsDetails.reduce((sum, item) => sum + (item.cost || 0), 0);
+    const activeCharges = (session.charges || []).filter((c) => c.status === 'active');
+    const ordersCost = round2(activeCharges.reduce((sum, c) => sum + (Number(c.price) * Number(c.qty || 1)), 0));
+    const finalTotal = round2(roundedTimeCost + ordersCost);
+    const billedHours = Number((totalBilledMins / 60).toFixed(2));
 
     return {
         totalActualMins,
@@ -314,13 +527,133 @@ const calculateSessionBilling = (session, room, now = new Date()) => {
     };
 };
 
-export const toggleRoomSession = async(req, res) => {
+// بدء جلسة صريح ومستقل (لا يمكن أن يوقف غرفة بالخطأ)
+export const startRoomSession = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const { roomId, playMode = 'single', consoleType = 'PS4', targetMinutes = 0 } = req.body;
+        const tenantId = getTenantId(req);
+        const { roomId, playMode = 'single', consoleType = 'PS4', targetMinutes = 0 } = req.body || {};
+
+        if (!isValidObjectId(String(roomId))) {
+            return res.status(400).json({ error: 'معرّف الغرفة غير صالح' });
+        }
+
+        const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
+        if (!activeShift) {
+            return res.status(400).json({ error: 'يجب فتح وردية صالة أولاً قبل تشغيل أي غرفة' });
+        }
+
+        const room = await LoungeRoom.findOne({ _id: roomId, tenantId, isActive: true });
+        if (!room) return res.status(404).json({ error: 'الغرفة غير موجودة' });
+
+        const cleanMode = ['single', 'multi'].includes(playMode) ? playMode : 'single';
+        const cleanConsole = room.deviceType === 'SIM'
+            ? 'SIM'
+            : (['PS4', 'PS5'].includes(consoleType) ? consoleType : 'PS4');
+        const cleanTarget = Math.max(0, Math.min(720, Number(targetMinutes) || 0));
+
+        const now = new Date();
+        const newSession = await LoungeSession.create({
+            tenantId,
+            roomId: room._id,
+            shiftId: activeShift._id,
+            startTime: now,
+            status: 'active',
+            consoleType: cleanConsole,
+            targetMinutes: cleanTarget,
+            intervals: [{
+                playMode: cleanMode,
+                startTime: now,
+                endTime: null
+            }]
+        });
+
+        return res.status(201).json({
+            status: 'started',
+            session: newSession
+        });
+    } catch (error) {
+        if (error && error.code === 11000) {
+            return res.status(409).json({ error: 'الغرفة مشغولة بالفعل بجلسة نشطة!' });
+        }
+        console.error('startRoomSession Error:', error);
+        res.status(500).json({ error: 'فشل بدء الجلسة' });
+    }
+};
+
+// إيقاف ومحاسبة جلسة صريح ومحصّن ذرياً ضد النقر المزدوج والسباق مع الإلغاء
+export const stopRoomSession = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const { roomId } = req.body || {};
+
+        if (!isValidObjectId(String(roomId))) {
+            return res.status(400).json({ error: 'معرّف الغرفة غير صالح' });
+        }
 
         const room = await LoungeRoom.findOne({ _id: roomId, tenantId });
         if (!room) return res.status(404).json({ error: 'الغرفة غير موجودة' });
+
+        const now = new Date();
+
+        // استلام ذري للجلسة النشطة: مستحيل طلبان متزامنان يقفلوا نفس الجلسة مرتين
+        const activeSession = await LoungeSession.findOneAndUpdate(
+            { tenantId, roomId, status: 'active' },
+            { $set: { status: 'closed', endTime: now } },
+            { new: true }
+        );
+
+        if (!activeSession) {
+            return res.status(409).json({ error: 'لا توجد جلسة نشطة لهذه الغرفة أو تم إغلاقها بالفعل' });
+        }
+
+        const billing = calculateSessionBilling(activeSession, room, now);
+
+        activeSession.timeCost = billing.timeCost;
+        activeSession.ordersCost = billing.ordersCost;
+        activeSession.totalPrice = billing.finalTotal;
+        activeSession.markModified('intervals');
+        await activeSession.save();
+
+        const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
+        const targetShiftId = activeShift ? activeShift._id : activeSession.shiftId;
+        if (targetShiftId) {
+            await incrementShiftTotals(targetShiftId, tenantId, {
+                timeSales: billing.timeCost,
+                ordersSales: billing.ordersCost,
+                totalSales: billing.finalTotal,
+                totalHoursBilled: billing.billedHours,
+                expectedCash: billing.finalTotal
+            });
+        }
+
+        return res.status(200).json({
+            status: 'stopped',
+            bill: {
+                roomName: room.name,
+                consoleType: activeSession.consoleType,
+                actualMinutes: billing.totalActualMins,
+                billedMinutes: billing.totalBilledMins,
+                timeCost: billing.timeCost,
+                ordersCost: billing.ordersCost,
+                total: billing.finalTotal,
+                intervalsDetails: billing.intervalsDetails,
+                chargesDetails: billing.activeCharges
+            }
+        });
+    } catch (error) {
+        console.error('stopRoomSession Error:', error);
+        res.status(500).json({ error: 'فشل إيقاف الجلسة' });
+    }
+};
+
+// مسار متوافق مع الإصدارات السابقة يوجه بوضوح إلى Start أو Stop
+export const toggleRoomSession = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const { roomId, intent } = req.body || {};
+
+        if (intent === 'start') return startRoomSession(req, res);
+        if (intent === 'stop') return stopRoomSession(req, res);
 
         const activeSession = await LoungeSession.findOne({
             tenantId,
@@ -328,98 +661,38 @@ export const toggleRoomSession = async(req, res) => {
             status: { $in: ['active', 'pending_void'] }
         });
 
-        const now = new Date();
-
         if (activeSession) {
-            if (activeSession.status === 'pending_void') {
-                return res.status(400).json({ error: 'الغرفة بانتظار موافقة الإلغاء' });
-            }
-
-            const billing = calculateSessionBilling(activeSession, room, now);
-
-            activeSession.status = 'closed';
-            activeSession.endTime = now;
-            activeSession.timeCost = billing.timeCost;
-            activeSession.ordersCost = billing.ordersCost;
-            activeSession.totalPrice = billing.finalTotal;
-            await activeSession.save();
-
-            // تنظيف أي جلسات أخرى عالقة أو مكررة لنفس الغرفة فوراً
-            await LoungeSession.updateMany({ tenantId, roomId, _id: { $ne: activeSession._id }, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: now } });
-
-            const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
-            if (activeShift) {
-                activeShift.timeSales = (activeShift.timeSales || 0) + billing.timeCost;
-                activeShift.ordersSales = (activeShift.ordersSales || 0) + billing.ordersCost;
-                activeShift.totalSales = (activeShift.totalSales || 0) + billing.finalTotal;
-                activeShift.totalHoursBilled = Number(((activeShift.totalHoursBilled || 0) + billing.billedHours).toFixed(1));
-                activeShift.expectedCash = (activeShift.expectedCash || 0) + billing.finalTotal;
-                await activeShift.save();
-            }
-
-            return res.status(200).json({
-                status: 'stopped',
-                bill: {
-                    roomName: room.name,
-                    actualMinutes: billing.totalActualMins,
-                    billedMinutes: billing.totalBilledMins,
-                    timeCost: billing.timeCost,
-                    ordersCost: billing.ordersCost,
-                    total: billing.finalTotal,
-                    intervalsDetails: billing.intervalsDetails,
-                    chargesDetails: billing.activeCharges
-                }
-            });
-
-        } else {
-            const existingActive = await LoungeSession.findOne({
-                tenantId,
-                roomId,
-                status: { $in: ['active', 'pending_void'] }
-            });
-
-            if (existingActive) {
-                return res.status(409).json({ error: 'الغرفة مشغولة بالفعل بجلسة نشطة!' });
-            }
-            const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
-            const newSession = await LoungeSession.create({
-                tenantId,
-                roomId,
-                shiftId: activeShift ? activeShift._id : null,
-                startTime: now,
-                status: 'active',
-                consoleType,
-                targetMinutes: Number(targetMinutes) || 0,
-                intervals: [{
-                    playMode,
-                    startTime: now,
-                    endTime: null
-                }]
-            });
-
-            return res.status(201).json({
-                status: 'started',
-                session: newSession
-            });
+            return stopRoomSession(req, res);
         }
+        return startRoomSession(req, res);
     } catch (error) {
-        if (error && error.code === 11000) {
-            return res.status(409).json({ error: 'الغرفة مشغولة بالفعل بجلسة نشطة!' });
-        }
-        res.status(500).json({ error: 'فشل معالجة الجلسة', details: error.message });
+        console.error('toggleRoomSession Error:', error);
+        res.status(500).json({ error: 'فشل معالجة الجلسة' });
     }
 };
 
-export const switchSessionMode = async(req, res) => {
+export const switchSessionMode = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const { roomId, newMode } = req.body;
+        const tenantId = getTenantId(req);
+        const { roomId, newMode } = req.body || {};
+
+        if (!['single', 'multi'].includes(newMode)) {
+            return res.status(400).json({ error: 'نمط اللعب غير صالح (single أو multi فقط)' });
+        }
 
         const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
         if (!session) return res.status(404).json({ error: 'لا توجد جلسة نشطة' });
 
-        const now = new Date();
+        if (session.consoleType === 'SIM') {
+            return res.status(400).json({ error: 'محاكي القيادة لا يدعم التبديل بين فردي وMulti' });
+        }
+
         const lastInterval = session.intervals[session.intervals.length - 1];
+        if (lastInterval && lastInterval.playMode === newMode) {
+            return res.status(200).json({ status: 'success', message: `الجلسة تعمل بالفعل بنمط ${newMode}` });
+        }
+
+        const now = new Date();
         if (lastInterval && !lastInterval.endTime) {
             lastInterval.endTime = now;
         }
@@ -427,90 +700,124 @@ export const switchSessionMode = async(req, res) => {
         session.intervals.push({ playMode: newMode, startTime: now, endTime: null });
         await session.save();
 
-        res.status(200).json({ status: 'success', message: `تم التحويل إلى ${newMode}` });
+        res.status(200).json({ status: 'success', message: `تم التحويل إلى ${newMode === 'multi' ? 'Multi' : 'فردي'}` });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تحويل نمط اللعب', details: error.message });
+        console.error('switchSessionMode Error:', error);
+        res.status(500).json({ error: 'فشل تحويل نمط اللعب' });
     }
 };
 
-export const addChargeToSession = async(req, res) => {
+export const addChargeToSession = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const { roomId, description, price, type = 'order', productId = null, qty = 1 } = req.body;
+        const tenantId = getTenantId(req);
+        const { roomId, description, price, type = 'order', productId = null, qty = 1 } = req.body || {};
+
+        const numericQty = parseInt(qty, 10);
+        if (!Number.isFinite(numericQty) || numericQty < 1 || numericQty > 100) {
+            return res.status(400).json({ error: 'الكمية يجب أن تكون رقماً صحيحاً بين 1 و 100' });
+        }
 
         const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
         if (!session) return res.status(404).json({ error: 'الغرفة غير مشغولة' });
 
-        if (productId) {
-            const prod = await LoungeProduct.findOne({ _id: productId, tenantId });
-            if (prod && prod.isCountable) {
-                prod.stock = Math.max(0, prod.stock - Number(qty || 1));
-                await prod.save();
+        let finalDescription = typeof description === 'string' ? description.trim() : '';
+        let finalPrice = Number(price);
+        let finalType = ['order', 'penalty'].includes(type) ? type : 'order';
+        let cleanProductId = null;
+
+        if (productId && isValidObjectId(String(productId))) {
+            const stockResult = await deductProductStockAtomic(String(productId), tenantId, numericQty);
+            if (stockResult.error) {
+                return res.status(400).json({ error: stockResult.error });
+            }
+            const prod = stockResult.product;
+            cleanProductId = prod._id;
+            finalDescription = prod.name;
+            finalPrice = Number(prod.price);
+            finalType = prod.type || 'order';
+        } else {
+            if (!finalDescription) {
+                return res.status(400).json({ error: 'يرجى إدخال وصف الطلب' });
+            }
+            if (!Number.isFinite(finalPrice) || finalPrice < 0 || finalPrice > 100000) {
+                return res.status(400).json({ error: 'سعر الطلب غير صالح' });
             }
         }
 
-        const existing = session.charges.find(c => c.description === description && c.status === 'active');
+        const existing = session.charges.find(
+            (c) =>
+                c.status === 'active' &&
+                c.description === finalDescription &&
+                Number(c.price) === finalPrice &&
+                c.type === finalType &&
+                String(c.productId || '') === String(cleanProductId || '')
+        );
+
         if (existing) {
-            existing.qty = (existing.qty || 1) + Number(qty || 1);
+            existing.qty = (existing.qty || 1) + numericQty;
         } else {
             session.charges.push({
-                productId,
-                description: description.trim(),
-                price: Number(price),
-                qty: Number(qty) || 1,
-                type,
+                productId: cleanProductId,
+                description: finalDescription.slice(0, 120),
+                price: round2(finalPrice),
+                qty: numericQty,
+                type: finalType,
                 status: 'active'
             });
         }
 
         await session.save();
-        res.status(200).json({ status: 'success', data: session.charges });
+        res.status(200).json({
+            status: 'success',
+            data: session.charges.filter((c) => c.status !== 'refunded')
+        });
     } catch (error) {
-        res.status(500).json({ error: 'فشل إضافة الطلب', details: error.message });
+        console.error('addChargeToSession Error:', error);
+        res.status(500).json({ error: 'فشل إضافة الطلب' });
     }
 };
 
-export const getSessionCharges = async(req, res) => {
+export const getSessionCharges = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = getTenantId(req);
         const { roomId } = req.params;
 
         const session = await LoungeSession.findOne({ tenantId, roomId, status: { $in: ['active', 'pending_void'] } });
         if (!session) return res.status(200).json({ status: 'success', data: [] });
 
-        res.status(200).json({ status: 'success', data: session.charges.filter(c => c.status !== 'refunded') });
+        res.status(200).json({ status: 'success', data: session.charges.filter((c) => c.status !== 'refunded') });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب الطلبات', details: error.message });
+        console.error('getSessionCharges Error:', error);
+        res.status(500).json({ error: 'فشل جلب الطلبات' });
     }
 };
 
-export const removeChargeFromSession = async(req, res) => {
+export const removeChargeFromSession = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = getTenantId(req);
         const { roomId, chargeId } = req.params;
 
         const session = await LoungeSession.findOne({ tenantId, roomId, status: 'active' });
         if (!session) return res.status(404).json({ error: 'الجلسة غير موجودة' });
 
-        const chargeIndex = session.charges.findIndex(c => String(c._id) === String(chargeId));
+        const chargeIndex = session.charges.findIndex((c) => String(c._id) === String(chargeId));
         if (chargeIndex === -1) return res.status(404).json({ error: 'الطلب غير مسجل' });
 
         const charge = session.charges[chargeIndex];
-
         if (charge.productId) {
-            const prod = await LoungeProduct.findOne({ _id: charge.productId, tenantId });
-            if (prod && prod.isCountable) {
-                prod.stock += (charge.qty || 1);
-                await prod.save();
-            }
+            await restoreProductStockAtomic(charge.productId, tenantId, Number(charge.qty || 1));
         }
 
         session.charges.splice(chargeIndex, 1);
         await session.save();
 
-        res.status(200).json({ status: 'success', data: session.charges });
+        res.status(200).json({
+            status: 'success',
+            data: session.charges.filter((c) => c.status !== 'refunded')
+        });
     } catch (error) {
-        res.status(500).json({ error: 'فشل حذف الطلب', details: error.message });
+        console.error('removeChargeFromSession Error:', error);
+        res.status(500).json({ error: 'فشل حذف الطلب' });
     }
 };
 
@@ -518,76 +825,104 @@ export const removeChargeFromSession = async(req, res) => {
 // 3. منيو ومخزن الصالة المستقل (Lounge Menu)
 // ==========================================
 
-export const getLoungeProducts = async(req, res) => {
+export const getLoungeProducts = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = getTenantId(req);
         let products = await LoungeProduct.find({ tenantId, isActive: true }).sort({ createdAt: -1 });
 
         if (products.length === 0) {
-            products = await LoungeProduct.insertMany([
-                { tenantId, name: 'شاي فتلة', price: 10, type: 'order', isCountable: false, stock: 999 },
-                { tenantId, name: 'قهوة تركي', price: 15, type: 'order', isCountable: false, stock: 999 },
-                { tenantId, name: 'بيبسي كانز', price: 15, type: 'order', isCountable: true, stock: 24 },
-                { tenantId, name: 'كانز كولا', price: 15, type: 'order', isCountable: true, stock: 20 },
-                { tenantId, name: 'ريدبول مبرد', price: 45, type: 'order', isCountable: true, stock: 12 },
-                { tenantId, name: 'شيبسي عائلي', price: 12, type: 'order', isCountable: true, stock: 35 },
-                { tenantId, name: 'مياه معدنية', price: 7, type: 'order', isCountable: true, stock: 48 },
-                { tenantId, name: 'إتلاف ذراع تحكم', price: 150, type: 'penalty', isCountable: false, stock: 999 }
-            ]);
+            const totalEverCreated = await LoungeProduct.countDocuments({ tenantId });
+            if (totalEverCreated === 0) {
+                products = await LoungeProduct.insertMany([
+                    { tenantId, name: 'شاي فتلة', price: 10, type: 'order', isCountable: false, stock: 999 },
+                    { tenantId, name: 'قهوة تركي', price: 15, type: 'order', isCountable: false, stock: 999 },
+                    { tenantId, name: 'بيبسي كانز', price: 15, type: 'order', isCountable: true, stock: 24 },
+                    { tenantId, name: 'كانز كولا', price: 15, type: 'order', isCountable: true, stock: 20 },
+                    { tenantId, name: 'ريدبول مبرد', price: 45, type: 'order', isCountable: true, stock: 12 },
+                    { tenantId, name: 'شيبسي عائلي', price: 12, type: 'order', isCountable: true, stock: 35 },
+                    { tenantId, name: 'مياه معدنية', price: 7, type: 'order', isCountable: true, stock: 48 },
+                    { tenantId, name: 'إتلاف ذراع تحكم', price: 150, type: 'penalty', isCountable: false, stock: 999 }
+                ]);
+            }
         }
 
         res.status(200).json({ status: 'success', data: products });
     } catch (error) {
-        res.status(500).json({ error: 'فشل جلب المنيو', details: error.message });
+        console.error('getLoungeProducts Error:', error);
+        res.status(500).json({ error: 'فشل جلب المنيو' });
     }
 };
 
-export const saveLoungeProduct = async(req, res) => {
+export const saveLoungeProduct = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const { id, name, price, type, isCountable, stock } = req.body;
+        const tenantId = getTenantId(req);
+        const { id, name, price, type = 'order', isCountable = false, stock = 0 } = req.body || {};
 
-        if (id) {
-            const updated = await LoungeProduct.findOneAndUpdate({ _id: id, tenantId }, { name, price: Number(price), type, isCountable: !!isCountable, stock: isCountable ? Number(stock || 0) : 999 }, { new: true });
+        if (typeof name !== 'string' || !name.trim()) {
+            return res.status(400).json({ error: 'اسم الصنف مطلوب' });
+        }
+
+        const numericPrice = Number(price);
+        if (!Number.isFinite(numericPrice) || numericPrice < 0 || numericPrice > 100000) {
+            return res.status(400).json({ error: 'سعر الصنف غير صالح' });
+        }
+
+        const cleanType = ['order', 'penalty'].includes(type) ? type : 'order';
+        const countable = Boolean(isCountable);
+        const numericStock = countable ? Math.max(0, parseInt(stock, 10) || 0) : 999;
+
+        if (id && isValidObjectId(String(id))) {
+            const updated = await LoungeProduct.findOneAndUpdate(
+                { _id: id, tenantId },
+                { name: name.trim().slice(0, 80), price: round2(numericPrice), type: cleanType, isCountable: countable, stock: numericStock },
+                { new: true }
+            );
+            if (!updated) return res.status(404).json({ error: 'الصنف غير موجود' });
             return res.status(200).json({ status: 'success', data: updated });
         }
 
         const created = await LoungeProduct.create({
             tenantId,
-            name,
-            price: Number(price),
-            type: type || 'order',
-            isCountable: !!isCountable,
-            stock: isCountable ? Number(stock || 0) : 999
+            name: name.trim().slice(0, 80),
+            price: round2(numericPrice),
+            type: cleanType,
+            isCountable: countable,
+            stock: numericStock
         });
 
         res.status(201).json({ status: 'success', data: created });
     } catch (error) {
-        res.status(500).json({ error: 'فشل حفظ الصنف', details: error.message });
+        console.error('saveLoungeProduct Error:', error);
+        res.status(500).json({ error: 'فشل حفظ الصنف' });
     }
 };
 
-export const deleteLoungeProduct = async(req, res) => {
+export const deleteLoungeProduct = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
+        const tenantId = getTenantId(req);
         const { id } = req.params;
+        if (!isValidObjectId(String(id))) {
+            return res.status(400).json({ error: 'معرّف الصنف غير صالح' });
+        }
         await LoungeProduct.findOneAndUpdate({ _id: id, tenantId }, { isActive: false });
         res.status(200).json({ status: 'success', message: 'تم الحذف بنجاح' });
     } catch (error) {
-        res.status(500).json({ error: 'فشل الحذف', details: error.message });
+        console.error('deleteLoungeProduct Error:', error);
+        res.status(500).json({ error: 'فشل الحذف' });
     }
 };
 
 // ==========================================
-// 4. مبيعات الكافيتريا المباشرة
+// 4. مبيعات الكافيتريا المباشرة (مع دعم الطلبات الحرة + حفظ سجل الفاتورة + خصم ذري)
 // ==========================================
 
-export const createCafeDirectOrder = async(req, res) => {
+export const createCafeDirectOrder = async (req, res) => {
+    const deductedStockItems = [];
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const { items } = req.body;
+        const tenantId = getTenantId(req);
+        const { items } = req.body || {};
 
-        if (!items || items.length === 0) {
+        if (!Array.isArray(items) || items.length === 0) {
             return res.status(400).json({ error: 'السلة فارغة' });
         }
 
@@ -597,88 +932,139 @@ export const createCafeDirectOrder = async(req, res) => {
         }
 
         let totalAmount = 0;
+        const normalizedItems = [];
+
         for (const item of items) {
-            totalAmount += Number(item.price) * Number(item.qty || 1);
-            if (item.productId) {
-                const prod = await LoungeProduct.findOne({ _id: item.productId, tenantId });
-                if (prod && prod.isCountable) {
-                    prod.stock = Math.max(0, prod.stock - Number(item.qty || 1));
-                    await prod.save();
+            const qty = parseInt(item.qty ?? 1, 10);
+            if (!Number.isFinite(qty) || qty < 1 || qty > 100) {
+                throw Object.assign(new Error('كمية الصنف في السلة غير صالحة'), { statusCode: 400 });
+            }
+
+            let finalName = typeof item.name === 'string' && item.name.trim()
+                ? item.name.trim()
+                : (typeof item.description === 'string' ? item.description.trim() : '');
+            let finalPrice = Number(item.price);
+            let cleanProductId = null;
+
+            if (item.productId && isValidObjectId(String(item.productId))) {
+                const stockResult = await deductProductStockAtomic(String(item.productId), tenantId, qty);
+                if (stockResult.error) {
+                    throw Object.assign(new Error(stockResult.error), { statusCode: 400 });
+                }
+                const prod = stockResult.product;
+                if (stockResult.deducted) {
+                    deductedStockItems.push({ productId: prod._id, qty });
+                }
+                cleanProductId = prod._id;
+                finalName = prod.name;
+                finalPrice = Number(prod.price);
+            } else {
+                // طلب حر (custom item) بدون بحث في LoungeProduct لمنع CastError
+                if (!finalName) {
+                    throw Object.assign(new Error('اسم الطلب الحر مطلوب'), { statusCode: 400 });
+                }
+                if (!Number.isFinite(finalPrice) || finalPrice < 0 || finalPrice > 100000) {
+                    throw Object.assign(new Error('سعر الطلب الحر غير صالح'), { statusCode: 400 });
                 }
             }
+
+            const lineTotal = round2(finalPrice * qty);
+            totalAmount = round2(totalAmount + lineTotal);
+            normalizedItems.push({
+                productId: cleanProductId,
+                name: finalName.slice(0, 120),
+                price: round2(finalPrice),
+                qty,
+                lineTotal
+            });
         }
 
-        activeShift.directCafeSales = (activeShift.directCafeSales || 0) + totalAmount;
-        activeShift.totalSales = (activeShift.totalSales || 0) + totalAmount;
-        activeShift.expectedCash = (activeShift.expectedCash || 0) + totalAmount;
-        await activeShift.save();
+        const directOrder = await LoungeDirectOrder.create({
+            tenantId,
+            shiftId: activeShift._id,
+            items: normalizedItems,
+            totalAmount,
+            createdBy: req.user ? req.user._id : null
+        });
 
-        res.status(200).json({ status: 'success', total: totalAmount });
+        await incrementShiftTotals(activeShift._id, tenantId, {
+            directCafeSales: totalAmount,
+            totalSales: totalAmount,
+            expectedCash: totalAmount
+        });
+
+        res.status(201).json({
+            status: 'success',
+            total: totalAmount,
+            orderId: directOrder._id,
+            items: normalizedItems
+        });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تسجيل مبيعات الكافيتريا', details: error.message });
+        // استرداد أي مخزون تم خصمه قبل وقوع الخطأ
+        for (const entry of deductedStockItems) {
+            await restoreProductStockAtomic(entry.productId, getTenantId(req), entry.qty).catch(() => null);
+        }
+        const statusCode = error.statusCode || 500;
+        if (statusCode === 500) console.error('createCafeDirectOrder Error:', error);
+        res.status(statusCode).json({ error: error.message || 'فشل تسجيل مبيعات الكافيتريا' });
     }
 };
 
 // ==========================================
-// 5. المرتجعات وإلغاء الجلسات لمدير الصالة
+// 5. المرتجعات وإلغاء الجلسات لمدير الصالة (نظام الـ 3 أوامر الذكي)
 // ==========================================
 
-export const requestLoungeRefund = async(req, res) => {
+export const requestLoungeRefund = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { roomId, voidType } = req.body;
+        const tenantId = getTenantId(req);
+        const { roomId, voidType } = req.body || {};
 
         if (!['time', 'all'].includes(voidType)) {
             return res.status(400).json({ error: 'نوع العملية غير صالح' });
         }
 
-        // البحث عن الجلسة سواء كانت active أو pending_void لفك أي تعليق
-        const session = await LoungeSession.findOne({
-            tenantId,
-            roomId,
-            status: { $in: ['active', 'pending_void'] }
-        });
-        if (!session) return res.status(404).json({ error: 'الغرفة غير مشغولة' });
-
-        const room = await LoungeRoom.findById(roomId);
-        const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
+        if (!isValidObjectId(String(roomId))) {
+            return res.status(400).json({ error: 'معرّف الغرفة غير صالح' });
+        }
 
         const now = new Date();
-        // حساب تكلفة الوقت والمشاريب الحقيقية بنفس قواعد التسعير المعتمدة
+
+        // استلام ذري للجلسة يمنع تداخل الإيقاف الطبيعي مع الإلغاء ومضاعفة العهدة
+        const session = await LoungeSession.findOneAndUpdate(
+            { tenantId, roomId, status: { $in: ['active', 'pending_void'] } },
+            { $set: { status: 'closed', endTime: now } },
+            { new: true }
+        );
+        if (!session) return res.status(409).json({ error: 'الغرفة غير مشغولة أو تم إغلاقها بالفعل' });
+
+        const room = await LoungeRoom.findOne({ _id: roomId, tenantId });
+        const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
+        const targetShiftId = activeShift ? activeShift._id : session.shiftId;
+
         const billing = calculateSessionBilling(session, room, now);
 
-        // 1. إغلاق الجلسة فوراً لإتاحة الغرفة (خضراء)، مع تثبيت القيمة الكاملة لحين قرار المدير
-        session.status = 'closed';
-        session.endTime = now;
         session.timeCost = billing.timeCost;
         session.ordersCost = billing.ordersCost;
         session.totalPrice = billing.finalTotal;
+        session.markModified('intervals');
         await session.save();
 
-        // 2. تنظيف أي جلسات يتيمة موازية لنفس الغرفة في قاعدة البيانات
-        await LoungeSession.updateMany(
-            { tenantId, roomId, _id: { $ne: session._id }, status: { $in: ['active', 'pending_void'] } },
-            { $set: { status: 'voided', endTime: now } }
-        );
-
-        // 3. ترحيل المبلغ الكامل (وقت + مشاريب) في عهدة الكاشير مؤقتاً لحين قرار المدير
-        // (لو وافق المدير يُخصم مبلغ المرتجع من العهدة، ولو رفض يظل محسوباً على الكاشير)
-        if (activeShift) {
-            activeShift.timeSales = (activeShift.timeSales || 0) + billing.timeCost;
-            activeShift.ordersSales = (activeShift.ordersSales || 0) + billing.ordersCost;
-            activeShift.totalSales = (activeShift.totalSales || 0) + billing.finalTotal;
-            activeShift.totalHoursBilled = Number(((activeShift.totalHoursBilled || 0) + billing.billedHours).toFixed(1));
-            activeShift.expectedCash = (activeShift.expectedCash || 0) + billing.finalTotal;
-            await activeShift.save();
+        // ترحيل المبلغ الكامل ذرياً في عهدة الكاشير لحين قرار المدير
+        if (targetShiftId) {
+            await incrementShiftTotals(targetShiftId, tenantId, {
+                timeSales: billing.timeCost,
+                ordersSales: billing.ordersCost,
+                totalSales: billing.finalTotal,
+                totalHoursBilled: billing.billedHours,
+                expectedCash: billing.finalTotal
+            });
         }
 
-        // =========================================================================
         // الأمر (2): إلغاء احتساب الوقت فقط مع محاسبة المشاريب وإتاحة الغرفة فوراً
-        // =========================================================================
         if (voidType === 'time') {
             const refund = await LoungeRefund.create({
                 tenantId,
-                shiftId: activeShift ? activeShift._id : null,
+                shiftId: targetShiftId || null,
                 sessionId: session._id,
                 roomId,
                 type: 'time',
@@ -687,13 +1073,13 @@ export const requestLoungeRefund = async(req, res) => {
                 timeAmount: billing.timeCost,
                 ordersAmount: 0,
                 billedHours: billing.billedHours,
-                custodyHeld: Boolean(activeShift),
+                custodyHeld: Boolean(targetShiftId),
                 status: 'pending'
             });
 
-            // فاتورة العميل تحتوي على قيمة المشاريب فقط
             const billData = {
                 roomName: room ? room.name : 'غرفة',
+                consoleType: session.consoleType,
                 actualMinutes: billing.totalActualMins,
                 billedMinutes: 0,
                 timeCost: 0,
@@ -711,12 +1097,10 @@ export const requestLoungeRefund = async(req, res) => {
             });
         }
 
-        // =========================================================================
-        // الأمر (3): إلغاء الغرفة بالكامل (الوقت والمشاريب) — المخزن لا يعود إلا بعد موافقة المدير
-        // =========================================================================
+        // الأمر (3): إلغاء الغرفة بالكامل — المخزون والعهدة يظلان محجوزين لحين موافقة المدير
         const refund = await LoungeRefund.create({
             tenantId,
-            shiftId: activeShift ? activeShift._id : null,
+            shiftId: targetShiftId || null,
             sessionId: session._id,
             roomId,
             type: 'all',
@@ -725,7 +1109,7 @@ export const requestLoungeRefund = async(req, res) => {
             timeAmount: billing.timeCost,
             ordersAmount: billing.ordersCost,
             billedHours: billing.billedHours,
-            custodyHeld: Boolean(activeShift),
+            custodyHeld: Boolean(targetShiftId),
             status: 'pending'
         });
 
@@ -736,29 +1120,32 @@ export const requestLoungeRefund = async(req, res) => {
             bill: null
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل معالجة طلب المرتجع', details: error.message });
-    }
-};
-export const getPendingLoungeRefunds = async(req, res) => {
-    try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id);
-        const refunds = await LoungeRefund.find({ tenantId, status: 'pending' }).sort({ createdAt: -1 });
-        res.status(200).json({ status: 'success', data: refunds });
-    } catch (error) {
-        res.status(500).json({ error: 'فشل جلب المرتجعات', details: error.message });
+        console.error('requestLoungeRefund Error:', error);
+        res.status(500).json({ error: 'فشل معالجة طلب المرتجع' });
     }
 };
 
-export const processLoungeRefund = async(req, res) => {
+export const getPendingLoungeRefunds = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { refundId, action } = req.body;
+        const tenantId = getTenantId(req);
+        const refunds = await LoungeRefund.find({ tenantId, status: 'pending' }).sort({ createdAt: -1 });
+        res.status(200).json({ status: 'success', data: refunds });
+    } catch (error) {
+        console.error('getPendingLoungeRefunds Error:', error);
+        res.status(500).json({ error: 'فشل جلب المرتجعات' });
+    }
+};
+
+export const processLoungeRefund = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const { refundId, action } = req.body || {};
 
         if (!['approve', 'reject'].includes(action)) {
             return res.status(400).json({ error: 'إجراء المعالجة غير صالح' });
         }
 
-        // تحديث ذري يمنع المعالجة المزدوجة (Double-Approve / Race Condition)
+        // تحديث ذري يمنع المعالجة المزدوجة
         const refund = await LoungeRefund.findOneAndUpdate(
             { _id: refundId, tenantId, status: 'pending' },
             { $set: { status: action === 'approve' ? 'approved' : 'rejected' } },
@@ -771,36 +1158,49 @@ export const processLoungeRefund = async(req, res) => {
             return res.status(409).json({ error: 'تمت معالجة طلب المرتجع مسبقاً' });
         }
 
-        // البحث عن الجلسة المرتبطة بالطلب (أو جلسة قديمة عالقة في pending_void)
-        const session = refund.sessionId ?
-            await LoungeSession.findOne({ _id: refund.sessionId, tenantId }) :
-            await LoungeSession.findOne({ tenantId, roomId: refund.roomId, status: 'pending_void' });
+        const session = refund.sessionId
+            ? await LoungeSession.findOne({ _id: refund.sessionId, tenantId })
+            : await LoungeSession.findOne({ tenantId, roomId: refund.roomId, status: 'pending_void' });
 
         if (action === 'approve') {
-            // 1. حذف المبلغ المعفى من عهدة الكاشير (الشيفت المرتبط بالطلب)
+            // 1. خصم ذري للمبلغ المعفى من عهدة الكاشير + إعادة حساب العجز للورديات المغلقة
             if (refund.custodyHeld && refund.shiftId) {
-                const shift = await LoungeShift.findOne({ _id: refund.shiftId, tenantId });
-                if (shift) {
-                    const deductTime = Number(refund.timeAmount) || 0;
-                    const deductOrders = Number(refund.ordersAmount) || 0;
-                    const deductTotal = Number(refund.amount) || (deductTime + deductOrders);
-                    const deductHours = Number(refund.billedHours) || 0;
+                const deductTime = Number(refund.timeAmount) || 0;
+                const deductOrders = Number(refund.ordersAmount) || 0;
+                const deductTotal = Number(refund.amount) || (deductTime + deductOrders);
+                const deductHours = Number(refund.billedHours) || 0;
 
-                    shift.timeSales = Math.max(0, Number(((shift.timeSales || 0) - deductTime).toFixed(2)));
-                    shift.ordersSales = Math.max(0, Number(((shift.ordersSales || 0) - deductOrders).toFixed(2)));
-                    shift.totalSales = Math.max(0, Number(((shift.totalSales || 0) - deductTotal).toFixed(2)));
-                    shift.expectedCash = Math.max(0, Number(((shift.expectedCash || 0) - deductTotal).toFixed(2)));
-                    shift.totalHoursBilled = Math.max(0, Number(((shift.totalHoursBilled || 0) - deductHours).toFixed(1)));
+                const updatedShift = await incrementShiftTotals(refund.shiftId, tenantId, {
+                    timeSales: -deductTime,
+                    ordersSales: -deductOrders,
+                    totalSales: -deductTotal,
+                    totalHoursBilled: -deductHours,
+                    expectedCash: -deductTotal
+                });
 
-                    // إذا كانت الوردية مغلقة مسبقاً نعيد حساب العجز/الزيادة فوراً
-                    if (shift.status === 'closed') {
-                        shift.difference = Number(((shift.actualCash || 0) - shift.expectedCash).toFixed(2));
+                if (updatedShift) {
+                    const clampPatch = {};
+                    if (updatedShift.timeSales < 0) clampPatch.timeSales = 0;
+                    if (updatedShift.ordersSales < 0) clampPatch.ordersSales = 0;
+                    if (updatedShift.totalSales < 0) clampPatch.totalSales = 0;
+                    if (updatedShift.totalHoursBilled < 0) clampPatch.totalHoursBilled = 0;
+                    if (updatedShift.expectedCash < 0) clampPatch.expectedCash = 0;
+
+                    const finalExpected = clampPatch.expectedCash !== undefined ? clampPatch.expectedCash : updatedShift.expectedCash;
+                    if (updatedShift.status === 'closed') {
+                        clampPatch.difference = round2((updatedShift.actualCash || 0) - finalExpected);
                     }
-                    await shift.save();
+
+                    if (Object.keys(clampPatch).length > 0) {
+                        await LoungeShift.findOneAndUpdate(
+                            { _id: updatedShift._id, tenantId },
+                            { $set: clampPatch }
+                        );
+                    }
                 }
             }
 
-            // 2. تحديث سجل الجلسة وإرجاع مخزون المنتجات المعدودة في حالة الإلغاء الكامل فقط
+            // 2. تحديث الجلسة وإرجاع مخزون الأصناف المعدودة ذرياً في حالة الإلغاء الكامل فقط
             if (session) {
                 if (refund.type === 'time') {
                     session.status = 'closed';
@@ -812,11 +1212,7 @@ export const processLoungeRefund = async(req, res) => {
                     for (const charge of session.charges || []) {
                         if (charge.status === 'active') {
                             if (charge.productId) {
-                                const prod = await LoungeProduct.findOne({ _id: charge.productId, tenantId });
-                                if (prod && prod.isCountable) {
-                                    prod.stock += Number(charge.qty || 1);
-                                    await prod.save();
-                                }
+                                await restoreProductStockAtomic(charge.productId, tenantId, Number(charge.qty || 1));
                             }
                             charge.status = 'refunded';
                         }
@@ -833,14 +1229,13 @@ export const processLoungeRefund = async(req, res) => {
 
             return res.status(200).json({
                 status: 'success',
-                message: refund.type === 'all' ?
-                    'تمت الموافقة وحذف المبلغ من عهدة الكاشير وإرجاع المنتجات المعدودة للمخزن' :
-                    'تمت الموافقة وحذف قيمة الوقت من عهدة الكاشير بنجاح'
+                message: refund.type === 'all'
+                    ? 'تمت الموافقة وحذف المبلغ من عهدة الكاشير وإرجاع المنتجات المعدودة للمخزن'
+                    : 'تمت الموافقة وحذف قيمة الوقت من عهدة الكاشير بنجاح'
             });
         }
 
-        // حالة الرفض (reject): لا نخصم شيئاً من عهدة الكاشير ولا نعيد أي منتجات للمخزن
-        // (فقط نفك أي جلسة قديمة عالقة في pending_void من إصدارات سابقة)
+        // حالة الرفض: تظل العهدة كاملة على الكاشير ولا يُرد المخزون
         if (!refund.sessionId && session && session.status === 'pending_void') {
             session.status = 'active';
             await session.save();
@@ -851,76 +1246,175 @@ export const processLoungeRefund = async(req, res) => {
             message: 'تم رفض طلب المرتجع وإبقاء المبلغ محسوباً في عهدة الكاشير'
         });
     } catch (error) {
-        res.status(500).json({ error: 'فشل معالجة المرتجع', details: error.message });
+        console.error('processLoungeRefund Error:', error);
+        res.status(500).json({ error: 'فشل معالجة المرتجع' });
     }
 };
+
 // ==========================================
-// 6. التحقق وتحديث الرقم السري لمدير الصالة
+// 6. التحقق وتحديث واستعادة الرقم السري لمدير الصالة
 // ==========================================
 
-export const verifyLoungePin = async(req, res) => {
+export const verifyLoungePin = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { pin } = req.body;
+        const tenantId = getTenantId(req);
+        const { pin } = req.body || {};
 
-        if (!pin) {
+        if (typeof pin !== 'string' && typeof pin !== 'number') {
             return res.status(400).json({ error: 'يرجى إدخال الرقم السري' });
         }
 
-        const tenant = await Tenant.findById(tenantId);
+        const cleanInputPin = String(pin).trim();
+        if (!cleanInputPin) {
+            return res.status(400).json({ error: 'يرجى إدخال الرقم السري' });
+        }
+
+        const tenant = await Tenant.findById(tenantId).select('+loungePin');
         if (!tenant) {
             return res.status(404).json({ error: 'المنشأة غير موجودة' });
         }
 
-        const cleanInputPin = String(pin).trim();
         const storedPin = String(tenant.loungePin || '1234').trim();
+        let isValid = false;
 
-        if (cleanInputPin === storedPin || cleanInputPin === '1234') {
-            return res.status(200).json({ status: 'success', message: 'الرقم السري صحيح' });
+        if (isBcryptHash(storedPin)) {
+            isValid = await bcrypt.compare(cleanInputPin, storedPin);
+        } else {
+            isValid = cleanInputPin === storedPin;
+            if (isValid) {
+                const hashed = await bcrypt.hash(cleanInputPin, 10);
+                await Tenant.findByIdAndUpdate(tenantId, { $set: { loungePin: hashed } });
+            }
         }
 
-        return res.status(401).json({ error: 'الرقم السري غير صحيح' });
+        if (!isValid) {
+            return res.status(401).json({ error: 'الرقم السري غير صحيح' });
+        }
+
+        const managerToken = signLoungeManagerToken(tenant._id, req.user._id);
+        return res.status(200).json({
+            status: 'success',
+            message: 'تم فتح لوحة المدير بنجاح',
+            managerToken,
+            expiresInMinutes: 30
+        });
     } catch (error) {
         console.error('verifyLoungePin Error:', error);
-        return res.status(500).json({ error: 'فشل التحقق من الرقم السري', details: error.message });
+        return res.status(500).json({ error: 'فشل التحقق من الرقم السري' });
     }
 };
 
-export const updateLoungePin = async(req, res) => {
+export const updateLoungePin = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { newPin } = req.body;
+        const tenantId = getTenantId(req);
+        const { newPin } = req.body || {};
 
-        if (!newPin || String(newPin).trim().length < 4) {
-            return res.status(400).json({ error: 'يجب أن يتكون الرقم السري من 4 أرقام على الأقل' });
+        const cleanNewPin = String(newPin ?? '').trim();
+        if (!/^\d{4,8}$/.test(cleanNewPin)) {
+            return res.status(400).json({ error: 'يجب أن يتكون الرقم السري من 4 إلى 8 أرقام فقط' });
         }
 
+        const hashedPin = await bcrypt.hash(cleanNewPin, 10);
         const updated = await Tenant.findByIdAndUpdate(
-            tenantId, { $set: { loungePin: String(newPin).trim() } }, { new: true }
+            tenantId,
+            { $set: { loungePin: hashedPin } },
+            { new: true }
         );
 
         if (!updated) {
             return res.status(404).json({ error: 'تعذر العثور على المنشأة لحفظ الرقم السري' });
         }
 
-        return res.status(200).json({ status: 'success', message: 'تم حفظ وتحديث الرقم السري في قاعدة البيانات بنجاح' });
+        const managerToken = signLoungeManagerToken(updated._id, req.user._id);
+        return res.status(200).json({
+            status: 'success',
+            message: 'تم تشفير وحفظ الرقم السري الجديد في قاعدة البيانات بنجاح',
+            managerToken
+        });
     } catch (error) {
         console.error('updateLoungePin Error:', error);
-        return res.status(500).json({ error: 'فشل تحديث الرقم السري', details: error.message });
+        return res.status(500).json({ error: 'فشل تحديث الرقم السري' });
     }
 };
-// دالة تفريغ وتحرير الغرفة القسري (طوارئ الصالة)
-export const forceReleaseRoom = async(req, res) => {
+
+export const resetLoungePin = async (req, res) => {
     try {
-        const tenantId = req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
-        const { roomId } = req.body;
+        const tenantId = getTenantId(req);
+        const { accountPassword, newPin } = req.body || {};
 
-        if (!roomId) return res.status(400).json({ error: 'معرّف الغرفة مطلوب' });
+        if (req.user.role !== 'TENANT_OWNER' && req.user.role !== 'SUPER_ADMIN') {
+            return res.status(403).json({ error: 'استعادة الرقم السري متاحة لمالك الصالة فقط' });
+        }
 
-        await LoungeSession.updateMany({ tenantId, roomId, status: { $in: ['active', 'pending_void'] } }, { $set: { status: 'voided', endTime: new Date() } });
+        if (typeof accountPassword !== 'string' || !accountPassword) {
+            return res.status(400).json({ error: 'يرجى إدخال كلمة مرور حساب المالك للتحقق' });
+        }
 
-        res.status(200).json({ status: 'success', message: 'تم إفراغ الغرفة وفك التعليق بنجاح' });
+        const cleanNewPin = String(newPin ?? '').trim();
+        if (!/^\d{4,8}$/.test(cleanNewPin)) {
+            return res.status(400).json({ error: 'يجب أن يتكون الرقم السري الجديد من 4 إلى 8 أرقام فقط' });
+        }
+
+        const user = await User.findById(req.user._id).select('+password');
+        if (!user || !(await user.comparePassword(accountPassword))) {
+            return res.status(401).json({ error: 'كلمة مرور حساب المالك غير صحيحة' });
+        }
+
+        const hashedPin = await bcrypt.hash(cleanNewPin, 10);
+        const updated = await Tenant.findByIdAndUpdate(
+            tenantId,
+            { $set: { loungePin: hashedPin } },
+            { new: true }
+        );
+
+        if (!updated) {
+            return res.status(404).json({ error: 'تعذر العثور على المنشأة' });
+        }
+
+        const managerToken = signLoungeManagerToken(updated._id, req.user._id);
+        return res.status(200).json({
+            status: 'success',
+            message: 'تمت استعادة وتعيين الرقم السري الجديد بنجاح',
+            managerToken
+        });
     } catch (error) {
-        res.status(500).json({ error: 'فشل تفريغ الغرفة', details: error.message });
+        console.error('resetLoungePin Error:', error);
+        return res.status(500).json({ error: 'فشل استعادة الرقم السري' });
+    }
+};
+
+// تفريغ قسري (للمدير فقط) مع إرجاع المخزون المعدود للأصناف النشطة
+export const forceReleaseRoom = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const { roomId } = req.body || {};
+
+        if (!isValidObjectId(String(roomId))) {
+            return res.status(400).json({ error: 'معرّف الغرفة غير صالح' });
+        }
+
+        const stuckSessions = await LoungeSession.find({
+            tenantId,
+            roomId,
+            status: { $in: ['active', 'pending_void'] }
+        });
+
+        for (const sess of stuckSessions) {
+            for (const charge of sess.charges || []) {
+                if (charge.status === 'active' && charge.productId) {
+                    await restoreProductStockAtomic(charge.productId, tenantId, Number(charge.qty || 1));
+                }
+            }
+        }
+
+        await LoungeSession.updateMany(
+            { tenantId, roomId, status: { $in: ['active', 'pending_void'] } },
+            { $set: { status: 'voided', endTime: new Date() } }
+        );
+
+        res.status(200).json({ status: 'success', message: 'تم إفراغ الغرفة وإرجاع المخزون بنجاح' });
+    } catch (error) {
+        console.error('forceReleaseRoom Error:', error);
+        res.status(500).json({ error: 'فشل تفريغ الغرفة' });
     }
 };

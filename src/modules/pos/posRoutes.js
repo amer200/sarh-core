@@ -8,9 +8,15 @@ import {
     getSalesOrders,
     getPosAnalytics,
     getInvoiceForReturn,
-    processReturnOrder
+    processReturnOrder,
+    settlePendingOrder,
+    getKitchenOrders,
+    updateKitchenOrderStatus,
+    getRestaurantTables, // ⬅️ استيراد دوال الطاولات
+    saveRestaurantTable,
+    deleteRestaurantTable
 } from './posController.js';
-import { getTenantSettings, updateTenantSettings } from './settingsController.js'; // ✅ استيراد متحكم الإعدادات
+import { getTenantSettings, updateTenantSettings } from './settingsController.js';
 
 const router = express.Router();
 
@@ -27,10 +33,20 @@ router.get('/shifts/current', getCurrentShift);
 router.post('/shifts/expense', addExpense);
 router.post('/shifts/close', closeShift);
 
-// مسارات الفواتير والتقارير
+// مسارات الفواتير والتحصيل والتقارير
 router.post('/orders', createSaleOrder);
+router.post('/orders/settle', settlePendingOrder);
 router.get('/orders', getSalesOrders);
 router.get('/analytics', getPosAnalytics);
+
+// مسارات شاشة المطبخ (KDS)
+router.get('/kitchen/orders', getKitchenOrders);
+router.patch('/kitchen/orders/:orderId/status', updateKitchenOrderStatus);
+
+// مسارات إدارة وتخصيص الطاولات الحية (Floor & Tables)
+router.get('/tables', getRestaurantTables);
+router.post('/tables', saveRestaurantTable);
+router.delete('/tables/:id', deleteRestaurantTable);
 
 // مسارات إعدادات المنشأة وتخصيص الفاتورة
 router.get('/settings', getTenantSettings);

@@ -30,6 +30,7 @@ const tenantSchema = new mongoose.Schema({
     address: { type: String, default: '' },
     instapayAddress: { type: String, default: '' },
     receiptFooter: { type: String, default: 'شكراً لزيارتكم' },
+    logoUrl: { type: String, default: '' },
 
     // الحالة والاشتراك العام للمنشأة (يتوافق مع الـ Super Admin و Stripe/Invoices)
     subscription: {
@@ -74,16 +75,21 @@ const tenantSchema = new mongoose.Schema({
     },
     allowedModules: {
         type: [String],
-        default: ['pos']
+        default: ['lounge']
     },
     loungePin: {
         type: String,
         default: '1234',
-        trim: true
+        trim: true,
+        select: false
     },
     maxBranches: { type: Number, default: 1 },
     maxCashiers: { type: Number, default: 1 },
-    isActive: { type: Boolean, default: true }
+    isActive: { type: Boolean, default: true, index: true }
 }, { timestamps: true });
+
+tenantSchema.index({ 'subscription.status': 1, 'subscription.expiresAt': 1 });
+tenantSchema.index({ 'subscriptions.lounge.status': 1, 'subscriptions.lounge.expiresAt': 1 });
+tenantSchema.index({ 'subscriptions.lounge.trialEndsAt': 1 });
 
 export default mongoose.model('Tenant', tenantSchema);

@@ -5,32 +5,45 @@ import AppModule from '../models/AppModule.js';
 
 dotenv.config();
 
-const posModule = {
-    moduleKey: 'pos',
-    name: 'نقاط البيع السحابية وإدارة المخازن والشيفتات',
-    description: 'نظام كاشير ومخازن متكامل للمطاعم، الكافيهات، والأنشطة التجارية، مع إدارة عهدة الكاشير والشيفتات والفواتير المتوافقة مع متطلبات الزكاة والضريبة.',
-    iconName: 'Store',
+const loungeModule = {
+    moduleKey: 'lounge',
+    name: 'صَرْح Lounge — إدارة صالات البلايستيشن والكافيه',
+    description: 'نظام سحابي متكامل لإدارة غرف PS4/PS5 ومحاكيات SIM، الكافيتريا والمخزون المزدوج، نظام الـ 3 أوامر لحماية عهدة الكاشير، وتقارير الورديات Z-Report.',
+    iconName: 'Gamepad2',
     isPopular: true,
-    category: 'retail_and_food',
+    isActive: true,
+    category: 'gaming_lounge',
     features: [
-        'كاشير سريع متوافق مع شاشات اللمس والباركود',
-        'إدارة جرد المخزون وتنبيهات نواقص الأصناف',
-        'إدارة شيفتات الكاشير وعجز وفائض الدرج والمصروفات النثرية',
-        'فواتير إلكترونية مبسطة بـ QR Code',
-        'تقارير أرباح ومبيعات لحظية حسب الكاشير والفرع'
+        'إدارة لحظية لغرف PS4/PS5 والغرف المزدوجة ومحاكيات SIM',
+        'تسعير متعدد الفترات (فردي / Multi) ومنبه صوتي للوقت المحدد',
+        'جرد مزدوج ذكي للكافيتريا (معدود / غير معدود) وبيع مباشر وغرامات',
+        'نظام الـ 3 أوامر لحماية عهدة الكاشير والمخزون لحين قرار المدير',
+        'لوحة مدير محمية برقم سري PIN مشفر وتقارير ورديات Z-Report وفواتير 80mm'
     ],
     pricing: {
-        monthly: { SAR: 249, EGP: 2000 },
-        yearly: { SAR: 2490, EGP: 20000 }
+        monthly: { SAR: 150, EGP: 500 },
+        yearly: { SAR: 1500, EGP: 5000 }
     },
     affiliateCommissionRate: 0.25
 };
 
-const seed = async() => {
+const seed = async () => {
     try {
-        await mongoose.connect(process.env.CENTRAL_DB_URI);
-        await AppModule.findOneAndUpdate({ moduleKey: 'pos' }, posModule, { upsert: true, new: true });
-        console.log('✅ تم تسجيل وتحديث نظام POS والمخازن بنجاح!');
+        await mongoose.connect(process.env.CENTRAL_DB_URI || 'mongodb://127.0.0.1:27017/sarh_central');
+        await AppModule.findOneAndUpdate(
+            { moduleKey: 'lounge' },
+            loungeModule,
+            { upsert: true, returnDocument: 'after' }
+        );
+        // تعطيل الموديولات غير المفعلة في v1 عند الحاجة
+        if (process.env.ENABLE_LEGACY_MODULES !== 'true') {
+            await AppModule.updateMany(
+                { moduleKey: { $ne: 'lounge' } },
+                { $set: { isActive: false } }
+            );
+        }
+        console.log('✅ تم تسجيل وتحديث نظام صَرْح Lounge بنجاح!');
+        await mongoose.disconnect();
         process.exit(0);
     } catch (err) {
         console.error('❌ خطأ:', err);
