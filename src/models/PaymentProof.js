@@ -18,7 +18,7 @@ const paymentProofSchema = new mongoose.Schema({
     amount: { type: Number, required: true },
     paymentMethod: {
         type: String,
-        enum: ['instapay', 'vodafone_cash', 'bank_transfer'],
+        enum: ['instapay', 'e_wallet', 'vodafone_cash', 'bank_transfer'],
         default: 'instapay'
     },
     screenshotUrl: { type: String, required: true },

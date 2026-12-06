@@ -168,7 +168,7 @@ export const submitPaymentProof = async (req, res) => {
             return res.status(400).json({ error: 'يرجى إدخال مبلغ تحويل صحيح أكبر من صفر' });
         }
 
-        const allowedMethods = ['instapay', 'vodafone_cash', 'bank_transfer'];
+        const allowedMethods = ['instapay', 'e_wallet', 'vodafone_cash', 'bank_transfer'];
         const cleanMethod = allowedMethods.includes(paymentMethod) ? paymentMethod : 'instapay';
 
         if (!isValidScreenshotUrl(screenshotUrl)) {
