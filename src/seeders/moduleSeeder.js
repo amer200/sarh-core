@@ -21,8 +21,8 @@ const loungeModule = {
         'لوحة مدير محمية برقم سري PIN مشفر وتقارير ورديات Z-Report وفواتير 80mm'
     ],
     pricing: {
-        monthly: { SAR: 150, EGP: 500 },
-        yearly: { SAR: 1500, EGP: 5000 }
+        monthly: { SAR: 75, EGP: 250 },
+        yearly: { SAR: 750, EGP: 2500 }
     },
     affiliateCommissionRate: 0.25
 };
