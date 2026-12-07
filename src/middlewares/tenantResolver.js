@@ -63,7 +63,8 @@ export const resolveTenant = async (req, res, next) => {
         if (typeof subdomain === 'string') subdomain = subdomain.toLowerCase().trim();
 
         const isCloudHost = hostname.includes('onrender.com') || hostname.includes('vercel.app');
-        if (!subdomain && parts.length >= 3 && !isCloudHost) {
+        const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname);
+        if (!subdomain && parts.length >= 3 && !isCloudHost && !isIpv4) {
             const extracted = parts[0].toLowerCase();
             if (!RESERVED_SUBDOMAINS.includes(extracted)) {
                 subdomain = extracted;
