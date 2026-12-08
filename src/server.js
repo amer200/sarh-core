@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import app from './app.js';
 import LoungeShift from './modules/lounge/models/LoungeShift.js';
 import LoungeSession from './modules/lounge/models/LoungeSession.js';
+import { runBootstrapSeed } from './seeders/bootstrapSeed.js';
 
 const PORT = process.env.PORT || 5000;
 const CENTRAL_DB_URI = process.env.CENTRAL_DB_URI || 'mongodb://127.0.0.1:27017/sarh_central';
@@ -16,15 +17,24 @@ if (!process.env.JWT_SECRET) {
 let server = null;
 
 mongoose.connect(CENTRAL_DB_URI)
-    .then(async () => {
+    .then(() => {
         console.log('✅ Connected successfully to SARH Central Database');
-        await Promise.all([
-            LoungeShift.init(),
-            LoungeSession.init()
-        ]);
         server = app.listen(PORT, () => {
             console.log(`🚀 SARH Lounge Platform Engine is running on port ${PORT}`);
         });
+
+        // تشغيل الفهارس والتهيئة الأساسية بالتوازي على نفس الاتصال دون تعطيل استجابة السيرفر
+        Promise.all([
+            LoungeShift.init(),
+            LoungeSession.init(),
+            runBootstrapSeed()
+        ])
+            .then(() => {
+                console.log('✅ SARH bootstrap seed & indexes verified');
+            })
+            .catch((initErr) => {
+                console.error('⚠️ SARH bootstrap initialization warning:', initErr);
+            });
     })
     .catch((err) => {
         console.error('❌ Database connection failed:', err);
