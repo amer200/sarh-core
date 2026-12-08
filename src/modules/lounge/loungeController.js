@@ -25,10 +25,10 @@ const signLoungeManagerToken = (tenantId, userId) => {
 
 const isBcryptHash = (val) => typeof val === 'string' && /^\$2[aby]\$\d{2}\$/.test(val);
 
-const round2 = (n) => Number((Number(n) || 0).toFixed(2));
+export const round2 = (n) => Number((Number(n) || 0).toFixed(2));
 
 // تحديث ذري لأرصدة الوردية لمنع فقدان أي مبيعات عند الطلبات المتزامنة
-const incrementShiftTotals = async (shiftId, tenantId, deltas) => {
+export const incrementShiftTotals = async (shiftId, tenantId, deltas) => {
     if (!shiftId) return null;
     const inc = {};
     if (deltas.timeSales) inc.timeSales = round2(deltas.timeSales);
@@ -47,7 +47,7 @@ const incrementShiftTotals = async (shiftId, tenantId, deltas) => {
 };
 
 // خصم ذري للمخزون مع التحقق الصارم من توافر الرصيد (يمنع البيع على المكشوف)
-const deductProductStockAtomic = async (productId, tenantId, qty) => {
+export const deductProductStockAtomic = async (productId, tenantId, qty) => {
     if (!isValidObjectId(String(productId))) return { product: null, deducted: false };
 
     const product = await LoungeProduct.findOne({ _id: productId, tenantId, isActive: true });
@@ -73,7 +73,7 @@ const deductProductStockAtomic = async (productId, tenantId, qty) => {
 };
 
 // إرجاع ذري للمخزون
-const restoreProductStockAtomic = async (productId, tenantId, qty) => {
+export const restoreProductStockAtomic = async (productId, tenantId, qty) => {
     if (!productId || !isValidObjectId(String(productId)) || qty <= 0) return;
     await LoungeProduct.findOneAndUpdate(
         { _id: productId, tenantId, isCountable: true },
@@ -322,7 +322,26 @@ export const getRoomsWithActiveSessions = async (req, res) => {
                 playMode: currentInterval ? currentInterval.playMode : 'single',
                 status: session.status,
                 chargesCount: activeCharges.length,
-                chargesTotal
+                chargesTotal,
+                intervals: (session.intervals || []).map((inv) => ({
+                    playMode: inv.playMode,
+                    startTime: inv.startTime,
+                    endTime: inv.endTime || null,
+                    actualMins: inv.actualMins || 0,
+                    billedMins: inv.billedMins || 0,
+                    cost: inv.cost || 0
+                })),
+                charges: activeCharges.map((c) => ({
+                    _id: c._id,
+                    clientChargeId: c.clientChargeId || null,
+                    productId: c.productId || null,
+                    description: c.description,
+                    price: c.price,
+                    qty: c.qty || 1,
+                    type: c.type || 'order',
+                    status: c.status || 'active',
+                    createdAt: c.createdAt
+                }))
             };
         });
 
@@ -419,7 +438,7 @@ export const deleteLoungeRoom = async (req, res) => {
 };
 
 // دالة موحدة دقيقة لحساب تكلفة الوقت والمشاريب بدون تضخيم فترات التحويل وبإجمالي متطابق 100%
-const calculateSessionBilling = (session, room, now = new Date()) => {
+export const calculateSessionBilling = (session, room, now = new Date()) => {
     if (!session.intervals || session.intervals.length === 0) {
         session.intervals = [{
             playMode: 'single',

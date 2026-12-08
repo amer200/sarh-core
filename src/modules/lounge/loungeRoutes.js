@@ -27,6 +27,7 @@ import {
     resetLoungePin,
     forceReleaseRoom
 } from './loungeController.js';
+import { syncLoungeOfflineQueue } from './loungeSyncController.js';
 import { protect, requireLoungeManager } from '../../middlewares/auth.js';
 import { pinRateLimiter } from '../../middlewares/security.js';
 
@@ -69,6 +70,9 @@ router.post('/refunds/process', requireLoungeManager, processLoungeRefund);
 router.post('/verify-pin', pinRateLimiter, verifyLoungePin);
 router.patch('/update-pin', requireLoungeManager, updateLoungePin);
 router.post('/reset-pin', pinRateLimiter, resetLoungePin);
+
+// مزامنة عمليات وضع الأوفلاين (Idempotent FIFO Batch Sync)
+router.post('/sync', syncLoungeOfflineQueue);
 
 export default router;
 
