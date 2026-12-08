@@ -13,6 +13,7 @@ const intervalSchema = new mongoose.Schema({
 const chargeSchema = new mongoose.Schema({
     // تم تغيير النوع إلى Mixed لمنع خطأ Cast to ObjectId عند تمرير "p1" أو "p4"
     productId: { type: mongoose.Schema.Types.Mixed, default: null },
+    clientChargeId: { type: String, default: null },
     description: { type: String, required: true },
     price: { type: Number, required: true },
     qty: { type: Number, default: 1 },
