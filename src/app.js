@@ -52,23 +52,42 @@ app.use(cors({
     credentials: true
 }));
 
+// مسارات سريعة وخفيفة للـ Keep-Alive وإيقاظ السيرفر (قبل Rate Limiter وعزل المنشآت)
+const sendPing = (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    if (req.method === 'HEAD') {
+        return res.status(200).end();
+    }
+    return res.status(200).json({
+        ok: true,
+        ts: Date.now()
+    });
+};
+
+app.get('/ping', sendPing);
+app.head('/ping', sendPing);
+app.get('/api/v1/ping', sendPing);
+app.head('/api/v1/ping', sendPing);
+
+// مسار الفحص السريع لحالة السيرفر (Health Check)
+app.get('/health', (req, res) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const dbConnected = mongoose.connection.readyState === 1;
+    res.status(dbConnected ? 200 : 503).json({
+        status: dbConnected ? 'healthy' : 'degraded',
+        dbConnected,
+        uptimeSec: Math.round(process.uptime()),
+        platform: 'SARH Lounge Cloud Core',
+        v1Mode: 'lounge_only'
+    });
+});
+
 app.use(express.json({ limit: '6mb' }));
 app.use(express.urlencoded({ extended: true, limit: '6mb' }));
 app.use('/api/', globalRateLimiter);
 
 // كشف النطاق الفرعي وتحديد المستأجر تلقائياً
 app.use(resolveTenant);
-
-// مسار الفحص السريع لحالة السيرفر (Health Check)
-app.get('/health', (req, res) => {
-    const dbConnected = mongoose.connection.readyState === 1;
-    res.status(dbConnected ? 200 : 503).json({
-        status: dbConnected ? 'healthy' : 'degraded',
-        dbConnected,
-        platform: 'SARH Lounge Cloud Core',
-        v1Mode: 'lounge_only'
-    });
-});
 
 // المسارات الأساسية لنسخة SARH Lounge v1
 app.use('/api/v1/auth', authRateLimiter, authRoutes);

@@ -6,8 +6,8 @@
     "type": "module",
     "scripts": {
         "seed": "node src/seeders/moduleSeeder.js && node src/seeders/adminSeeder.js",
-        "start": "npm run seed && node src/server.js",
-        "dev": "npm run seed && nodemon src/server.js"
+        "start": "node src/server.js",
+        "dev": "nodemon src/server.js"
     },
     "author": "",
     "license": "ISC",
