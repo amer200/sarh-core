@@ -30,7 +30,7 @@ const loungeSyncOpSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['applied', 'failed'],
+        enum: ['processing', 'applied', 'failed'],
         default: 'applied'
     },
     clientTimestamp: {
