@@ -6,6 +6,7 @@ import PaymentProof from '../../models/PaymentProof.js';
 import LoungeSession from '../lounge/models/LoungeSession.js';
 import LoungeShift from '../lounge/models/LoungeShift.js';
 import LoungeProduct from '../lounge/models/LoungeProduct.js';
+import LoungeDirectOrder from '../lounge/models/LoungeDirectOrder.js';
 import { signToken } from '../auth/authController.js';
 
 const RESERVED_SUBDOMAINS = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app', 'programs', 'lounge'];
@@ -122,7 +123,7 @@ export const registerTenant = async (req, res) => {
                 token,
                 tenantId: createdTenant._id,
                 subdomain: createdTenant.subdomain,
-                workspaceUrl: `https://${createdTenant.subdomain}.sarh.cloud`,
+                workspaceUrl: `${(process.env.FRONTEND_URL || 'https://sarh-eg.vercel.app').replace(/\/$/, '')}/lounge`,
                 activeModule: targetModule,
                 expiresAt,
                 user: {
@@ -210,17 +211,18 @@ export const getDashboardOverview = async (req, res) => {
         const startOfDay = new Date();
         startOfDay.setHours(0, 0, 0, 0);
 
-        const [loungeTodaySessions, activeShift, lowStockCount, paymentProofs] = await Promise.all([
+        const [loungeTodaySessions, loungeTodayDirectOrders, activeShift, lowStockCount, paymentProofs] = await Promise.all([
             LoungeSession.find({ tenantId, status: 'closed', endTime: { $gte: startOfDay } }).catch(() => []),
+            LoungeDirectOrder.find({ tenantId, createdAt: { $gte: startOfDay } }).catch(() => []),
             LoungeShift.findOne({ tenantId, status: 'open' }).catch(() => null),
             LoungeProduct.countDocuments({ tenantId, isActive: true, isCountable: true, stock: { $lte: 5 } }).catch(() => 0),
             PaymentProof.find({ tenantId }).sort({ createdAt: -1 }).limit(10)
         ]);
 
-        const totalRevenueToday = Number(
-            loungeTodaySessions.reduce((sum, s) => sum + (s.totalPrice || 0), 0).toFixed(2)
-        );
-        const totalOrdersToday = loungeTodaySessions.length;
+        const sessionsRevenue = loungeTodaySessions.reduce((sum, s) => sum + (s.totalPrice || 0), 0);
+        const directRevenue = loungeTodayDirectOrders.reduce((sum, o) => sum + (o.totalAmount || 0), 0);
+        const totalRevenueToday = Number((sessionsRevenue + directRevenue).toFixed(2));
+        const totalOrdersToday = loungeTodaySessions.length + loungeTodayDirectOrders.length;
 
         let shiftAlert = null;
         if (activeShift) {

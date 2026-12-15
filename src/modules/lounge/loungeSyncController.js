@@ -244,7 +244,8 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
                 if (stockResult.product) {
                     cleanProductId = stockResult.product._id;
                     if (!finalDescription) finalDescription = stockResult.product.name;
-                    if (!Number.isFinite(finalPrice) || finalPrice < 0) finalPrice = Number(stockResult.product.price);
+                    // فرض سعر قاعدة البيانات لمنع التلاعب بالسعر من العميل
+                    finalPrice = Number(stockResult.product.price);
                     finalType = stockResult.product.type || finalType;
                 }
             }
@@ -422,7 +423,8 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
                     if (stockResult.product) {
                         cleanProductId = stockResult.product._id;
                         if (!finalName) finalName = stockResult.product.name;
-                        if (!Number.isFinite(finalPrice) || finalPrice < 0) finalPrice = Number(stockResult.product.price);
+                        // فرض سعر قاعدة البيانات لمنع التلاعب بالسعر من العميل
+                        finalPrice = Number(stockResult.product.price);
                     }
                 }
 
@@ -541,23 +543,22 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
         }
 
         case 'SHIFT_CLOSE': {
-            const { shiftId, actualCash = 0, notes = '', forceClose = false } = payload;
+            const { shiftId, actualCash = 0, notes = '' } = payload;
             const numericActual = Number(actualCash);
             if (!Number.isFinite(numericActual) || numericActual < 0 || numericActual > 10000000) {
                 throw Object.assign(new Error('مبلغ الكاش الفعلي غير صالح'), { statusCode: 400 });
             }
 
-            if (!forceClose) {
-                const activeRoomsCount = await LoungeSession.countDocuments({
-                    tenantId,
-                    status: 'active'
-                });
-                if (activeRoomsCount > 0) {
-                    throw Object.assign(
-                        new Error(`لا يمكن تقفيل الوردية وهناك (${activeRoomsCount}) غرفة لا تزال شغالة`),
-                        { statusCode: 409 }
-                    );
-                }
+            // لا يُسمح بتجاوز الغرف المفتوحة عبر طابور مزامنة الكاشير
+            const activeRoomsCount = await LoungeSession.countDocuments({
+                tenantId,
+                status: 'active'
+            });
+            if (activeRoomsCount > 0) {
+                throw Object.assign(
+                    new Error(`لا يمكن تقفيل الوردية وهناك (${activeRoomsCount}) غرفة لا تزال شغالة`),
+                    { statusCode: 409 }
+                );
             }
 
             const filter =
@@ -655,20 +656,33 @@ export const syncLoungeOfflineQueue = async (req, res) => {
                 continue;
             }
 
-            // فحص عدم التكرار قبل التنفيذ
-            const existingOp = await LoungeSyncOp.findOne({ tenantId, clientOpId });
-            if (existingOp) {
-                duplicateCount++;
-                results.push({
-                    clientOpId,
-                    type: opType,
-                    status: 'duplicate',
-                    result: existingOp.result || null
-                });
-                continue;
-            }
-
             const opDate = sanitizeClientDate(op.clientTimestamp);
+
+            // حجز ذري مسبق (Insert-First Idempotency Lock) لمنع سباق التنفيذ المزدوج عند تعدد التبويبات
+            let lockDoc = null;
+            try {
+                lockDoc = await LoungeSyncOp.create({
+                    tenantId,
+                    clientOpId,
+                    opType,
+                    status: 'processing',
+                    clientTimestamp: opDate,
+                    result: null
+                });
+            } catch (dupErr) {
+                if (dupErr && dupErr.code === 11000) {
+                    const existingOp = await LoungeSyncOp.findOne({ tenantId, clientOpId });
+                    duplicateCount++;
+                    results.push({
+                        clientOpId,
+                        type: opType,
+                        status: 'duplicate',
+                        result: existingOp?.result || null
+                    });
+                    continue;
+                }
+                throw dupErr;
+            }
 
             try {
                 const execResult = await executeSingleOp({
@@ -682,28 +696,16 @@ export const syncLoungeOfflineQueue = async (req, res) => {
                     allWarnings.push(...execResult.warnings);
                 }
 
-                try {
-                    await LoungeSyncOp.create({
-                        tenantId,
-                        clientOpId,
-                        opType,
-                        status: 'applied',
-                        clientTimestamp: opDate,
-                        result: execResult
-                    });
-                } catch (dupErr) {
-                    if (dupErr && dupErr.code === 11000) {
-                        duplicateCount++;
-                        results.push({
-                            clientOpId,
-                            type: opType,
-                            status: 'duplicate',
-                            result: execResult
-                        });
-                        continue;
+                await LoungeSyncOp.updateOne(
+                    { _id: lockDoc._id },
+                    {
+                        $set: {
+                            status: 'applied',
+                            result: execResult,
+                            processedAt: new Date()
+                        }
                     }
-                    throw dupErr;
-                }
+                );
 
                 appliedCount++;
                 results.push({
@@ -713,6 +715,9 @@ export const syncLoungeOfflineQueue = async (req, res) => {
                     result: execResult
                 });
             } catch (opErr) {
+                if (lockDoc && lockDoc._id) {
+                    await LoungeSyncOp.deleteOne({ _id: lockDoc._id, status: 'processing' }).catch(() => null);
+                }
                 const statusCode = opErr.statusCode || 500;
                 const retryable = statusCode >= 500;
                 failedCount++;

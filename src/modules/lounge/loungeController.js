@@ -164,8 +164,11 @@ export const closeLoungeShift = async (req, res) => {
             return res.status(400).json({ error: 'مبلغ الكاش الفعلي غير صالح' });
         }
 
-        // منع تقفيل الوردية إذا كانت هناك غرف لا تزال شغالة (إلا بطلب forceClose إداري)
-        if (!forceClose) {
+        // منع تقفيل الوردية إذا كانت هناك غرف لا تزال شغالة (لا يُقبل forceClose إلا لصلاحية مدير/سوبر أدمن)
+        const allowForceClose = Boolean(
+            forceClose && (req.loungeManager || (req.user && req.user.role === 'SUPER_ADMIN'))
+        );
+        if (!allowForceClose) {
             const activeRoomsCount = await LoungeSession.countDocuments({
                 tenantId,
                 status: 'active'

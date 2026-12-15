@@ -3,7 +3,7 @@ import Tenant from '../models/Tenant.js';
 import User from '../models/User.js';
 import jwt from 'jsonwebtoken';
 
-const RESERVED_SUBDOMAINS = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app', 'programs'];
+const RESERVED_SUBDOMAINS = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app', 'programs', 'lounge'];
 
 const isModuleSubscriptionValid = (sub, now) => {
     if (!sub) return false;
