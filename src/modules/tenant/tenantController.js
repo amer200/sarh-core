@@ -1,90 +1,50 @@
 // src/modules/tenant/tenantController.js
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
+import PendingRegistration from '../../models/PendingRegistration.js';
 import PaymentProof from '../../models/PaymentProof.js';
 import LoungeSession from '../lounge/models/LoungeSession.js';
 import LoungeShift from '../lounge/models/LoungeShift.js';
 import LoungeProduct from '../lounge/models/LoungeProduct.js';
 import LoungeDirectOrder from '../lounge/models/LoungeDirectOrder.js';
 import { signToken } from '../auth/authController.js';
+import { normalizePhone, isValidPhone, buildPhoneLookupVariants } from '../../utils/phone.js';
 
 const RESERVED_SUBDOMAINS = ['api', 'admin', 'www', 'sarh', 'mail', 'dashboard', 'auth', 'app', 'programs', 'lounge'];
 const SUBDOMAIN_REGEX = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
+const DEFAULT_WHATSAPP_BOT_NUMBER = '201202448635';
+const PENDING_TTL_MS = 15 * 60 * 1000;
 
-export const registerTenant = async (req, res) => {
+export const finalizeTenantCreation = async (pendingReg) => {
     let createdTenant = null;
     try {
-        const {
-            tenantName,
-            subdomain,
-            name,
-            email,
-            password,
-            phone,
-            country
-        } = req.body || {};
-
-        if (
-            typeof subdomain !== 'string' ||
-            typeof email !== 'string' ||
-            typeof password !== 'string' ||
-            typeof name !== 'string' ||
-            !name.trim()
-        ) {
-            return res.status(400).json({ error: 'يرجى إكمال كافة الحقول الأساسية المطلوبة' });
-        }
-
-        const cleanSubdomain = subdomain.toLowerCase().trim();
-        const cleanEmail = email.toLowerCase().trim();
-        const cleanName = name.trim();
-        const cleanTenantName = (typeof tenantName === 'string' && tenantName.trim()) ? tenantName.trim() : cleanName;
-
-        if (!SUBDOMAIN_REGEX.test(cleanSubdomain)) {
-            return res.status(400).json({
-                error: 'اسم النطاق يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية صغيرة وأرقام وشرطة فقط)'
-            });
-        }
-
-        if (RESERVED_SUBDOMAINS.includes(cleanSubdomain)) {
-            return res.status(400).json({ error: 'هذا النطاق محجوز للنظام، يرجى اختيار اسم آخر' });
-        }
-
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-            return res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح' });
-        }
-
-        if (password.length < 6) {
-            return res.status(400).json({ error: 'كلمة المرور يجب أن لا تقل عن 6 أحرف' });
-        }
-
-        const [existingTenant, existingUser] = await Promise.all([
-            Tenant.findOne({ subdomain: cleanSubdomain }),
-            User.findOne({ email: cleanEmail })
+        const phoneVariants = buildPhoneLookupVariants(pendingReg.phone);
+        const [existingSubdomain, existingEmailUser, existingEmailTenant, existingPhoneTenant] = await Promise.all([
+            Tenant.findOne({ subdomain: pendingReg.subdomain }),
+            User.findOne({ email: pendingReg.email }),
+            Tenant.findOne({ email: pendingReg.email }),
+            Tenant.findOne({ phone: { $in: phoneVariants } })
         ]);
 
-        if (existingTenant) {
-            return res.status(400).json({ error: 'اسم النطاق محجوز بالفعل، يرجى اختيار اسم آخر' });
-        }
-
-        if (existingUser) {
-            return res.status(400).json({ error: 'البريد الإلكتروني مسجل مسبقاً' });
+        if (existingSubdomain || existingEmailUser || existingEmailTenant || existingPhoneTenant) {
+            throw new Error('ALREADY_REGISTERED');
         }
 
         const trialDays = 7;
         const expiresAt = new Date();
         expiresAt.setDate(expiresAt.getDate() + trialDays);
 
-        // v1 موجه بالكامل لنظام صَرْح Lounge
         const targetModule = 'lounge';
         const hashedDefaultPin = await bcrypt.hash('1234', 10);
 
         createdTenant = await Tenant.create({
-            name: cleanTenantName,
-            subdomain: cleanSubdomain,
-            email: cleanEmail,
-            phone: typeof phone === 'string' ? phone.trim() : '',
-            country: typeof country === 'string' && country.trim() ? country.trim() : 'EG',
+            name: pendingReg.tenantName,
+            subdomain: pendingReg.subdomain,
+            email: pendingReg.email,
+            phone: pendingReg.phone,
+            country: pendingReg.country || 'EG',
             currency: 'ج.م',
             taxRate: 0,
             loungePin: hashedDefaultPin,
@@ -106,47 +66,211 @@ export const registerTenant = async (req, res) => {
         });
 
         const newUser = await User.create({
-            name: cleanName,
-            email: cleanEmail,
-            password,
+            name: pendingReg.name,
+            email: pendingReg.email,
+            password: pendingReg.passwordHash,
             role: 'TENANT_OWNER',
             tenantId: createdTenant._id
         });
 
-        const token = signToken(newUser._id, newUser.role, createdTenant._id);
+        pendingReg.status = 'verified';
+        pendingReg.verifiedTenantId = createdTenant._id;
+        pendingReg.verifiedUserId = newUser._id;
+        await pendingReg.save();
 
-        res.status(201).json({
-            status: 'success',
-            message: 'تم إنشاء الصالة وتفعيل التجربة المجانية لمدة 7 أيام بنجاح',
-            token,
-            data: {
-                token,
-                tenantId: createdTenant._id,
-                subdomain: createdTenant.subdomain,
-                workspaceUrl: `${(process.env.FRONTEND_URL || 'https://sarh-eg.vercel.app').replace(/\/$/, '')}/lounge`,
-                activeModule: targetModule,
-                expiresAt,
-                user: {
-                    id: newUser._id,
-                    name: newUser.name,
-                    email: newUser.email,
-                    role: newUser.role,
-                    tenantId: {
-                        _id: createdTenant._id,
-                        name: createdTenant.name,
-                        subdomain: createdTenant.subdomain,
-                        currency: createdTenant.currency
-                    }
-                }
-            }
-        });
-    } catch (error) {
-        // تنظيف المنشأة اليتيمة إذا فشل إنشاء المستخدم
+        return { tenant: createdTenant, user: newUser };
+    } catch (err) {
         if (createdTenant && createdTenant._id) {
             await Tenant.findByIdAndDelete(createdTenant._id).catch(() => null);
         }
+        throw err;
+    }
+};
+
+export const registerTenant = async (req, res) => {
+    try {
+        const {
+            tenantName,
+            subdomain,
+            name,
+            email,
+            password,
+            phone,
+            country
+        } = req.body || {};
+
+        if (
+            typeof subdomain !== 'string' ||
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            typeof name !== 'string' ||
+            typeof phone !== 'string' ||
+            !name.trim() ||
+            !phone.trim()
+        ) {
+            return res.status(400).json({ error: 'يرجى إكمال كافة الحقول الأساسية المطلوبة بما فيها رقم الموبايل' });
+        }
+
+        const cleanSubdomain = subdomain.toLowerCase().trim();
+        const cleanEmail = email.toLowerCase().trim();
+        const cleanName = name.trim();
+        const cleanCountry = typeof country === 'string' && country.trim() ? country.trim().toUpperCase() : 'EG';
+        const cleanTenantName = (typeof tenantName === 'string' && tenantName.trim()) ? tenantName.trim() : cleanName;
+        const normalizedPhone = normalizePhone(phone, cleanCountry);
+
+        if (!SUBDOMAIN_REGEX.test(cleanSubdomain)) {
+            return res.status(400).json({
+                error: 'اسم النطاق يجب أن يكون 3 أحرف على الأقل (أحرف إنجليزية صغيرة وأرقام وشرطة فقط)'
+            });
+        }
+
+        if (RESERVED_SUBDOMAINS.includes(cleanSubdomain)) {
+            return res.status(400).json({ error: 'هذا النطاق محجوز للنظام، يرجى اختيار اسم آخر' });
+        }
+
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return res.status(400).json({ error: 'يرجى إدخال بريد إلكتروني صحيح' });
+        }
+
+        if (!isValidPhone(normalizedPhone, cleanCountry)) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (مثال: 01012345678)' });
+        }
+
+        if (password.length < 6) {
+            return res.status(400).json({ error: 'كلمة المرور يجب أن لا تقل عن 6 أحرف' });
+        }
+
+        const phoneVariants = buildPhoneLookupVariants(normalizedPhone);
+        const [existingTenant, existingUser, existingEmailTenant, existingPhoneTenant] = await Promise.all([
+            Tenant.findOne({ subdomain: cleanSubdomain }),
+            User.findOne({ email: cleanEmail }),
+            Tenant.findOne({ email: cleanEmail }),
+            Tenant.findOne({ phone: { $in: phoneVariants } })
+        ]);
+
+        if (existingTenant) {
+            return res.status(400).json({ error: 'اسم النطاق محجوز بالفعل، يرجى اختيار اسم آخر' });
+        }
+
+        if (existingUser || existingEmailTenant) {
+            return res.status(400).json({ error: 'البريد الإلكتروني مسجل مسبقاً' });
+        }
+
+        if (existingPhoneTenant) {
+            return res.status(400).json({ error: 'رقم الموبايل مسجل مسبقاً بصالة أخرى' });
+        }
+
+        // تنظيف أي طلبات تفعيل سابقة غير مكتملة لنفس الرقم أو الإيميل
+        await PendingRegistration.deleteMany({
+            status: 'pending',
+            $or: [{ phone: normalizedPhone }, { email: cleanEmail }, { subdomain: cleanSubdomain }]
+        });
+
+        const codeDigits = crypto.randomInt(10000, 99999);
+        const verificationCode = `SARH-${codeDigits}`;
+        const passwordHash = await bcrypt.hash(password, 12);
+        const expiresAt = new Date(Date.now() + PENDING_TTL_MS);
+
+        const pending = await PendingRegistration.create({
+            tenantName: cleanTenantName,
+            subdomain: cleanSubdomain,
+            name: cleanName,
+            email: cleanEmail,
+            phone: normalizedPhone,
+            passwordHash,
+            country: cleanCountry,
+            verificationCode,
+            status: 'pending',
+            expiresAt
+        });
+
+        const botNumber = normalizePhone(process.env.WHATSAPP_BOT_NUMBER || DEFAULT_WHATSAPP_BOT_NUMBER, 'EG') || DEFAULT_WHATSAPP_BOT_NUMBER;
+        const prefillText = `تفعيل حساب صرح: ${verificationCode}`;
+        const whatsappUrl = `https://wa.me/${botNumber}?text=${encodeURIComponent(prefillText)}`;
+
+        return res.status(202).json({
+            status: 'pending_verification',
+            pendingVerification: true,
+            message: 'أرسل رسالة التفعيل عبر واتساب لتفعيل صالتك فوراً',
+            data: {
+                pendingId: pending._id,
+                verificationCode,
+                botNumber,
+                whatsappUrl,
+                phone: normalizedPhone,
+                expiresAt,
+                expiresInSeconds: Math.round(PENDING_TTL_MS / 1000)
+            }
+        });
+    } catch (error) {
         console.error('Register Tenant Error:', error);
         res.status(500).json({ error: 'فشل في إتمام عملية التسجيل، يرجى المحاولة لاحقاً' });
+    }
+};
+
+export const getRegistrationStatus = async (req, res) => {
+    try {
+        const { pendingId } = req.params;
+        if (!pendingId || !/^[a-fA-F0-9]{24}$/.test(pendingId)) {
+            return res.status(400).json({ error: 'معرّف التفعيل غير صحيح' });
+        }
+
+        const pending = await PendingRegistration.findById(pendingId);
+        if (!pending) {
+            return res.status(404).json({ status: 'expired', error: 'انتهت صلاحية كود التفعيل، يرجى إعادة التسجيل' });
+        }
+
+        if (pending.status === 'pending') {
+            if (pending.expiresAt < new Date()) {
+                return res.status(410).json({ status: 'expired', error: 'انتهت صلاحية كود التفعيل، يرجى إعادة التسجيل' });
+            }
+            return res.status(200).json({
+                status: 'pending',
+                expiresAt: pending.expiresAt
+            });
+        }
+
+        if (pending.status === 'verified' && pending.verifiedTenantId && pending.verifiedUserId) {
+            const [tenant, user] = await Promise.all([
+                Tenant.findById(pending.verifiedTenantId),
+                User.findById(pending.verifiedUserId)
+            ]);
+
+            if (!tenant || !user) {
+                return res.status(404).json({ status: 'expired', error: 'تعذر العثور على الحساب المفعّل' });
+            }
+
+            const token = signToken(user._id, user.role, tenant._id);
+            return res.status(200).json({
+                status: 'verified',
+                token,
+                data: {
+                    token,
+                    tenantId: tenant._id,
+                    subdomain: tenant.subdomain,
+                    workspaceUrl: `${(process.env.FRONTEND_URL || 'https://sarh-eg.vercel.app').replace(/\/$/, '')}/lounge`,
+                    activeModule: 'lounge',
+                    expiresAt: tenant.subscription?.expiresAt,
+                    user: {
+                        id: user._id,
+                        name: user.name,
+                        email: user.email,
+                        role: user.role,
+                        tenantId: {
+                            _id: tenant._id,
+                            name: tenant.name,
+                            subdomain: tenant.subdomain,
+                            currency: tenant.currency
+                        }
+                    }
+                }
+            });
+        }
+
+        return res.status(410).json({ status: 'expired', error: 'انتهت صلاحية طلب التسجيل' });
+    } catch (error) {
+        console.error('getRegistrationStatus Error:', error);
+        res.status(500).json({ error: 'فشل في التحقق من حالة التفعيل' });
     }
 };
 

@@ -15,6 +15,7 @@ import subscriptionRoutes from './modules/subscription/subscriptionRoutes.js';
 import adminRoutes from './modules/admin/adminRoutes.js';
 import retailRoutes from './modules/retail/retailRoutes.js';
 import loungeRoutes from './modules/lounge/loungeRoutes.js';
+import whatsappWebhookRoutes from './modules/webhook/whatsappWebhookRoutes.js';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -84,6 +85,7 @@ app.get('/health', (req, res) => {
 
 app.use(express.json({ limit: '6mb' }));
 app.use(express.urlencoded({ extended: true, limit: '6mb' }));
+app.use('/api/v1/webhooks/whatsapp', whatsappWebhookRoutes);
 app.use('/api/', globalRateLimiter);
 
 // كشف النطاق الفرعي وتحديد المستأجر تلقائياً
