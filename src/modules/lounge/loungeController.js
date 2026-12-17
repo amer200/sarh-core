@@ -233,8 +233,10 @@ export const closeLoungeShift = async (req, res) => {
                     openedAt: shift.openedAt,
                     closedAt: shift.closedAt,
                     pendingRefundsCount,
-                    ownerPhone
+                    ownerPhone,
+                    notes: shift.notes || ''
                 },
+                notes: shift.notes || '',
                 financialSummary: {
                     openingCash: shift.openingCash || 0,
                     timeSales: shift.timeSales || 0,
