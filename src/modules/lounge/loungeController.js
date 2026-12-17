@@ -219,16 +219,21 @@ export const closeLoungeShift = async (req, res) => {
             status: 'pending'
         });
 
+        const tenantDoc = await Tenant.findById(tenantId).select('phone name').lean().catch(() => null);
+        const ownerPhone = tenantDoc?.phone ? String(tenantDoc.phone).replace(/\D/g, '') : '';
+
         res.status(200).json({
             status: 'success',
             message: 'تم تقفيل وردية الصالة بنجاح',
             data: {
+                ownerPhone,
                 shiftDetails: {
                     shiftNumber: shift.shiftNumber,
                     cashierName: shift.cashierName,
                     openedAt: shift.openedAt,
                     closedAt: shift.closedAt,
-                    pendingRefundsCount
+                    pendingRefundsCount,
+                    ownerPhone
                 },
                 financialSummary: {
                     openingCash: shift.openingCash || 0,
@@ -252,8 +257,12 @@ export const closeLoungeShift = async (req, res) => {
 export const getLoungeShiftsHistory = async (req, res) => {
     try {
         const tenantId = getTenantId(req);
-        const shifts = await LoungeShift.find({ tenantId, status: 'closed' }).sort({ closedAt: -1 }).limit(30);
-        res.status(200).json({ status: 'success', data: shifts });
+        const [shifts, tenantDoc] = await Promise.all([
+            LoungeShift.find({ tenantId, status: 'closed' }).sort({ closedAt: -1 }).limit(30),
+            Tenant.findById(tenantId).select('phone name').lean().catch(() => null)
+        ]);
+        const ownerPhone = tenantDoc?.phone ? String(tenantDoc.phone).replace(/\D/g, '') : '';
+        res.status(200).json({ status: 'success', ownerPhone, data: shifts });
     } catch (error) {
         console.error('getLoungeShiftsHistory Error:', error);
         res.status(500).json({ error: 'فشل جلب سجل الورديات' });
