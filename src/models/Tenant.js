@@ -20,8 +20,8 @@ const appSubscriptionSchema = new mongoose.Schema({
 const tenantSchema = new mongoose.Schema({
     name: { type: String, required: true, trim: true },
     subdomain: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    phone: { type: String, default: '' },
-    email: { type: String, default: '' },
+    phone: { type: String, unique: true, sparse: true, trim: true },
+    email: { type: String, unique: true, sparse: true, lowercase: true, trim: true },
     country: { type: String, default: 'EG' },
     currency: { type: String, default: 'ج.م' },
     taxRate: { type: Number, default: 14 },
