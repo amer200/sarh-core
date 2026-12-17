@@ -160,6 +160,74 @@ export const registerTenant = async (req, res) => {
             return res.status(400).json({ error: 'رقم الموبايل مسجل مسبقاً بصالة أخرى' });
         }
 
+        const passwordHash = await bcrypt.hash(password, 12);
+        const requireWhatsApp = Boolean(process.env.WHATSAPP_ACCESS_TOKEN) && process.env.REQUIRE_WHATSAPP_VERIFICATION !== 'false';
+
+        // في بيئة التطوير/الاختبار (بدون WHATSAPP_ACCESS_TOKEN): إنشاء الحساب مباشرة لتسهيل الـ QA
+        if (!requireWhatsApp) {
+            const trialDays = 7;
+            const trialExpiresAt = new Date();
+            trialExpiresAt.setDate(trialExpiresAt.getDate() + trialDays);
+            const hashedDefaultPin = await bcrypt.hash('1234', 10);
+
+            const createdTenant = await Tenant.create({
+                name: cleanTenantName,
+                subdomain: cleanSubdomain,
+                email: cleanEmail,
+                phone: normalizedPhone,
+                country: cleanCountry,
+                currency: 'ج.م',
+                taxRate: 0,
+                loungePin: hashedDefaultPin,
+                allowedModules: ['lounge'],
+                subscription: { status: 'trial', plan: 'trial', trialEndsAt: trialExpiresAt, expiresAt: trialExpiresAt },
+                subscriptions: {
+                    lounge: { status: 'trial', plan: 'trial', trialEndsAt: trialExpiresAt, expiresAt: trialExpiresAt }
+                }
+            });
+
+            let newUser;
+            try {
+                newUser = await User.create({
+                    name: cleanName,
+                    email: cleanEmail,
+                    password: passwordHash,
+                    role: 'TENANT_OWNER',
+                    tenantId: createdTenant._id
+                });
+            } catch (userErr) {
+                await Tenant.findByIdAndDelete(createdTenant._id).catch(() => null);
+                throw userErr;
+            }
+
+            const token = signToken(newUser._id, newUser.role, createdTenant._id);
+            return res.status(201).json({
+                status: 'success',
+                message: 'تم إنشاء الصالة وتفعيل التجربة المجانية بنجاح',
+                token,
+                data: {
+                    token,
+                    tenantId: createdTenant._id,
+                    subdomain: createdTenant.subdomain,
+                    workspaceUrl: `${(process.env.FRONTEND_URL || 'https://sarh-eg.vercel.app').replace(/\/$/, '')}/lounge`,
+                    activeModule: 'lounge',
+                    expiresAt: trialExpiresAt,
+                    user: {
+                        id: newUser._id,
+                        name: newUser.name,
+                        email: newUser.email,
+                        role: newUser.role,
+                        tenantId: {
+                            _id: createdTenant._id,
+                            name: createdTenant.name,
+                            subdomain: createdTenant.subdomain,
+                            currency: createdTenant.currency
+                        }
+                    }
+                }
+            });
+        }
+
         // تنظيف أي طلبات تفعيل سابقة غير مكتملة لنفس الرقم أو الإيميل
         await PendingRegistration.deleteMany({
             status: 'pending',
@@ -168,7 +236,6 @@ export const registerTenant = async (req, res) => {
 
         const codeDigits = crypto.randomInt(10000, 99999);
         const verificationCode = `SARH-${codeDigits}`;
-        const passwordHash = await bcrypt.hash(password, 12);
         const expiresAt = new Date(Date.now() + PENDING_TTL_MS);
 
         const pending = await PendingRegistration.create({
