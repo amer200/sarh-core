@@ -164,23 +164,11 @@ export const closeLoungeShift = async (req, res) => {
             return res.status(400).json({ error: 'مبلغ الكاش الفعلي غير صالح' });
         }
 
-        // منع تقفيل الوردية إذا كانت هناك غرف لا تزال شغالة (لا يُقبل forceClose إلا لصلاحية مدير/سوبر أدمن)
-        const allowForceClose = Boolean(
-            forceClose && (req.loungeManager || (req.user && req.user.role === 'SUPER_ADMIN'))
-        );
-        if (!allowForceClose) {
-            const activeRoomsCount = await LoungeSession.countDocuments({
-                tenantId,
-                status: 'active'
-            });
-            if (activeRoomsCount > 0) {
-                return res.status(409).json({
-                    code: 'ACTIVE_SESSIONS_EXIST',
-                    activeRoomsCount,
-                    error: `لا يمكن تقفيل الوردية وهناك (${activeRoomsCount}) غرفة لا تزال شغالة. يرجى إيقاف ومحاسبة كافة الغرف أولاً.`
-                });
-            }
-        }
+        // السماح بتقفيل الوردية حتى مع وجود غرف شغالة (ترحيل الغرف النشطة تلقائياً للوردية التالية)
+        const carriedOverRoomsCount = await LoungeSession.countDocuments({
+            tenantId,
+            status: 'active'
+        });
 
         const filter = shiftId && isValidObjectId(String(shiftId))
             ? { _id: shiftId, tenantId, status: 'open' }
@@ -233,9 +221,11 @@ export const closeLoungeShift = async (req, res) => {
                     openedAt: shift.openedAt,
                     closedAt: shift.closedAt,
                     pendingRefundsCount,
+                    carriedOverRoomsCount,
                     ownerPhone,
                     notes: shift.notes || ''
                 },
+                carriedOverRoomsCount,
                 notes: shift.notes || '',
                 financialSummary: {
                     openingCash: shift.openingCash || 0,
