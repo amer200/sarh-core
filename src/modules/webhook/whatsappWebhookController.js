@@ -4,6 +4,57 @@ import { finalizeTenantCreation } from '../tenant/tenantController.js';
 import { normalizePhone } from '../../utils/phone.js';
 
 const SALES_WHATSAPP_NUMBER = '01152306375';
+const SALES_WHATSAPP_LINK = 'https://wa.me/201152306375';
+
+async function notifyTelegramWhatsApp({ senderName, senderRaw, senderPhone, msgType, bodyText, isActivation }) {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    const chatId = process.env.TELEGRAM_CHAT_ID;
+    if (!botToken || !chatId) return;
+
+    const waDigits = String(senderRaw || '').replace(/\D/g, '');
+    const waLink = waDigits ? `https://wa.me/${waDigits}` : '';
+    const header = isActivation ? '🔑 رسالة تفعيل على واتساب Meta' : '📩 رسالة جديدة على واتساب Meta';
+    const lines = [
+        header,
+        senderName ? `👤 الاسم: ${senderName}` : null,
+        `📱 الرقم: ${senderPhone || senderRaw}`,
+        msgType && msgType !== 'text' ? `📎 النوع: ${msgType}` : null,
+        `💬 الرسالة:\n${bodyText || '(بدون نص)'}`,
+        waLink ? `↩️ للرد السريع: ${waLink}` : null
+    ].filter(Boolean);
+
+    try {
+        const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId,
+                text: lines.join('\n'),
+                disable_web_page_preview: true
+            })
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            console.error('Telegram forward failed:', resp.status, errText);
+        }
+    } catch (err) {
+        console.error('Telegram forward error:', err.message);
+    }
+}
+
+function extractIncomingContent(msg) {
+    const type = msg?.type || 'unknown';
+    if (type === 'text') return (msg.text?.body || '').trim();
+    if (type === 'image') return `[صورة] ${(msg.image?.caption || '').trim()}`.trim();
+    if (type === 'audio') return '[رسالة صوتية]';
+    if (type === 'video') return `[فيديو] ${(msg.video?.caption || '').trim()}`.trim();
+    if (type === 'document') return `[ملف: ${msg.document?.filename || 'مستند'}] ${(msg.document?.caption || '').trim()}`.trim();
+    if (type === 'button') return (msg.button?.text || '[زر]').trim();
+    if (type === 'interactive') {
+        return (msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || '[رد تفاعلي]').trim();
+    }
+    return `[${type}]`;
+}
 
 async function sendWhatsAppReply(toPhone, text) {
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
@@ -62,15 +113,33 @@ export const handleWhatsAppWebhook = async (req, res) => {
                 const messages = change?.value?.messages;
                 if (!Array.isArray(messages)) continue;
 
-                for (const msg of messages) {
-                    if (msg?.type !== 'text') continue;
+                const contacts = Array.isArray(change?.value?.contacts) ? change.value.contacts : [];
 
+                for (const msg of messages) {
                     const senderRaw = msg.from || '';
                     const senderPhone = normalizePhone(senderRaw, 'EG');
-                    const bodyText = (msg.text?.body || '').trim();
+                    const contact = contacts.find((c) => c?.wa_id === senderRaw) || contacts[0];
+                    const senderName = contact?.profile?.name || '';
+                    const bodyText = extractIncomingContent(msg);
+                    const codeMatch = msg?.type === 'text' ? bodyText.match(/SARH-\d{5}/i) : null;
 
-                    const codeMatch = bodyText.match(/SARH-\d{5}/i);
-                    if (!codeMatch) continue;
+                    // تحويل كل رسالة واردة لرقم Meta فوراً لتليجرام
+                    await notifyTelegramWhatsApp({
+                        senderName,
+                        senderRaw,
+                        senderPhone,
+                        msgType: msg?.type || 'unknown',
+                        bodyText,
+                        isActivation: Boolean(codeMatch)
+                    });
+
+                    if (!codeMatch) {
+                        await sendWhatsAppReply(
+                            senderRaw,
+                            `أهلاً بحضرتك في صَرْح Lounge 👋\nهذا الرقم مخصص لتفعيل الحسابات تلقائياً.\nللاستفسار أو الدعم والمبيعات وتجهيز صالتك مجاناً، تواصل معنا مباشرة على واتساب المبيعات:\n${SALES_WHATSAPP_NUMBER}\n${SALES_WHATSAPP_LINK}`
+                        );
+                        continue;
+                    }
 
                     const code = codeMatch[0].toUpperCase();
                     const pending = await PendingRegistration.findOne({
