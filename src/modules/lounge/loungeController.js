@@ -10,6 +10,7 @@ import LoungeRefund from './models/LoungeRefund.js';
 import LoungeDirectOrder from './models/LoungeDirectOrder.js';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
+import { normalizePhone, isValidPhone, buildPhoneLookupVariants } from '../../utils/phone.js';
 
 const getTenantId = (req) => req.tenantId || (req.tenant && req.tenant._id) || (req.user && req.user.tenantId);
 
@@ -1439,5 +1440,158 @@ export const forceReleaseRoom = async (req, res) => {
     } catch (error) {
         console.error('forceReleaseRoom Error:', error);
         res.status(500).json({ error: 'فشل تفريغ الغرفة' });
+    }
+};
+
+// ==========================================
+// 7. إدارة حسابات الكاشيرية (TENANT_STAFF)
+// ==========================================
+
+export const getLoungeStaff = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        if (!tenantId) return res.status(400).json({ error: 'تعذر تحديد هوية المنشأة' });
+
+        const staff = await User.find({ tenantId, role: 'TENANT_STAFF' })
+            .select('_id name phone email isActive createdAt')
+            .sort({ createdAt: -1 });
+
+        res.status(200).json({ status: 'success', data: staff });
+    } catch (error) {
+        console.error('getLoungeStaff Error:', error);
+        res.status(500).json({ error: 'فشل جلب قائمة الكاشيرية' });
+    }
+};
+
+export const createLoungeStaff = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        if (!tenantId) return res.status(400).json({ error: 'تعذر تحديد هوية المنشأة' });
+
+        if (req.user?.role === 'TENANT_STAFF') {
+            return res.status(403).json({ error: 'إضافة الكاشيرية متاحة لمالك الصالة فقط' });
+        }
+
+        const { name, phone, password, email } = req.body || {};
+        if (typeof name !== 'string' || !name.trim() || typeof phone !== 'string' || !phone.trim() || typeof password !== 'string' || password.length < 4) {
+            return res.status(400).json({ error: 'يرجى إدخال اسم الكاشير ورقم الموبايل وكلمة مرور (4 أحرف على الأقل)' });
+        }
+
+        const normalizedPhone = normalizePhone(phone, 'EG');
+        if (!isValidPhone(normalizedPhone, 'EG')) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (مثال: 01012345678)' });
+        }
+
+        const variants = buildPhoneLookupVariants(normalizedPhone);
+        const existingPhone = await User.findOne({ phone: { $in: variants } });
+        if (existingPhone) {
+            return res.status(400).json({ error: 'رقم الموبايل مسجل بالفعل لحساب آخر' });
+        }
+
+        const cleanEmail = (typeof email === 'string' && email.trim())
+            ? email.toLowerCase().trim()
+            : `staff.${normalizedPhone}@sarh.staff`;
+
+        const existingEmail = await User.findOne({ email: cleanEmail });
+        if (existingEmail) {
+            return res.status(400).json({ error: 'البريد الإلكتروني مسجل بالفعل لحساب آخر' });
+        }
+
+        const staffUser = await User.create({
+            name: name.trim(),
+            phone: normalizedPhone,
+            email: cleanEmail,
+            password,
+            role: 'TENANT_STAFF',
+            tenantId,
+            isActive: true
+        });
+
+        res.status(201).json({
+            status: 'success',
+            message: 'تم إنشاء حساب الكاشير بنجاح',
+            data: {
+                _id: staffUser._id,
+                name: staffUser.name,
+                phone: staffUser.phone,
+                email: staffUser.email,
+                isActive: staffUser.isActive,
+                createdAt: staffUser.createdAt
+            }
+        });
+    } catch (error) {
+        console.error('createLoungeStaff Error:', error);
+        res.status(500).json({ error: 'فشل إنشاء حساب الكاشير' });
+    }
+};
+
+export const updateLoungeStaff = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const { id } = req.params;
+        if (!tenantId || !isValidObjectId(String(id))) {
+            return res.status(400).json({ error: 'معرّف الكاشير غير صالح' });
+        }
+
+        if (req.user?.role === 'TENANT_STAFF') {
+            return res.status(403).json({ error: 'تعديل حسابات الكاشيرية متاح لمالك الصالة فقط' });
+        }
+
+        const staffUser = await User.findOne({ _id: id, tenantId, role: 'TENANT_STAFF' }).select('+password');
+        if (!staffUser) {
+            return res.status(404).json({ error: 'حساب الكاشير غير موجود' });
+        }
+
+        const { name, isActive, password } = req.body || {};
+        if (typeof name === 'string' && name.trim()) {
+            staffUser.name = name.trim();
+        }
+        if (typeof isActive === 'boolean') {
+            staffUser.isActive = isActive;
+        }
+        if (typeof password === 'string' && password.trim().length >= 4) {
+            staffUser.password = password.trim();
+        }
+
+        await staffUser.save();
+
+        res.status(200).json({
+            status: 'success',
+            message: 'تم تحديث بيانات الكاشير بنجاح',
+            data: {
+                _id: staffUser._id,
+                name: staffUser.name,
+                phone: staffUser.phone,
+                email: staffUser.email,
+                isActive: staffUser.isActive
+            }
+        });
+    } catch (error) {
+        console.error('updateLoungeStaff Error:', error);
+        res.status(500).json({ error: 'فشل تحديث بيانات الكاشير' });
+    }
+};
+
+export const deleteLoungeStaff = async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const { id } = req.params;
+        if (!tenantId || !isValidObjectId(String(id))) {
+            return res.status(400).json({ error: 'معرّف الكاشير غير صالح' });
+        }
+
+        if (req.user?.role === 'TENANT_STAFF') {
+            return res.status(403).json({ error: 'حذف حسابات الكاشيرية متاح لمالك الصالة فقط' });
+        }
+
+        const deleted = await User.findOneAndDelete({ _id: id, tenantId, role: 'TENANT_STAFF' });
+        if (!deleted) {
+            return res.status(404).json({ error: 'حساب الكاشير غير موجود' });
+        }
+
+        res.status(200).json({ status: 'success', message: 'تم حذف حساب الكاشير بنجاح' });
+    } catch (error) {
+        console.error('deleteLoungeStaff Error:', error);
+        res.status(500).json({ error: 'فشل حذف حساب الكاشير' });
     }
 };

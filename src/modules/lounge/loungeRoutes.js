@@ -25,7 +25,11 @@ import {
     verifyLoungePin,
     updateLoungePin,
     resetLoungePin,
-    forceReleaseRoom
+    forceReleaseRoom,
+    getLoungeStaff,
+    createLoungeStaff,
+    updateLoungeStaff,
+    deleteLoungeStaff
 } from './loungeController.js';
 import { syncLoungeOfflineQueue } from './loungeSyncController.js';
 import { protect, requireLoungeManager } from '../../middlewares/auth.js';
@@ -70,6 +74,12 @@ router.post('/refunds/process', requireLoungeManager, processLoungeRefund);
 router.post('/verify-pin', pinRateLimiter, verifyLoungePin);
 router.patch('/update-pin', requireLoungeManager, updateLoungePin);
 router.post('/reset-pin', pinRateLimiter, resetLoungePin);
+
+// إدارة حسابات الكاشيرية (محمية بـ PIN المدير)
+router.get('/staff', requireLoungeManager, getLoungeStaff);
+router.post('/staff', requireLoungeManager, createLoungeStaff);
+router.patch('/staff/:id', requireLoungeManager, updateLoungeStaff);
+router.delete('/staff/:id', requireLoungeManager, deleteLoungeStaff);
 
 // مزامنة عمليات وضع الأوفلاين (Idempotent FIFO Batch Sync)
 router.post('/sync', syncLoungeOfflineQueue);
