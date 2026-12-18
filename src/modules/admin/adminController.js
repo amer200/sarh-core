@@ -1,9 +1,19 @@
 // src/modules/admin/adminController.js
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
 import Affiliate from '../../models/Affiliate.js';
 import PaymentProof from '../../models/PaymentProof.js';
 import AppModule from '../../models/AppModule.js';
+import PendingRegistration from '../../models/PendingRegistration.js';
+import LoungeRoom from '../lounge/models/LoungeRoom.js';
+import LoungeShift from '../lounge/models/LoungeShift.js';
+import LoungeProduct from '../lounge/models/LoungeProduct.js';
+import LoungeSession from '../lounge/models/LoungeSession.js';
+import LoungeDirectOrder from '../lounge/models/LoungeDirectOrder.js';
+import LoungeRefund from '../lounge/models/LoungeRefund.js';
+import { finalizeTenantCreation } from '../tenant/tenantController.js';
 import jwt from 'jsonwebtoken';
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -24,6 +34,7 @@ export const getPlatformStats = async (req, res) => {
             trialTenants,
             expiredTenants,
             pendingProofs,
+            pendingRegistrations,
             revenueAgg,
             totalAffiliates,
             allModules
@@ -46,6 +57,7 @@ export const getPlatformStats = async (req, res) => {
                 ]
             }),
             PaymentProof.countDocuments({ status: 'pending' }),
+            PendingRegistration.countDocuments({ status: 'pending', expiresAt: { $gt: new Date() } }),
             PaymentProof.aggregate([
                 { $match: { status: 'approved' } },
                 {
@@ -66,6 +78,7 @@ export const getPlatformStats = async (req, res) => {
 
         const totalRevenue = revenueAgg[0]?.totalRevenue || 0;
         const mrr = revenueAgg[0]?.mrr || 0;
+        const projectedMrr = activeTenants * 250;
         const conversionRate = totalTenants > 0 ? ((activeTenants / totalTenants) * 100).toFixed(1) : 0;
 
         res.status(200).json({
@@ -76,11 +89,17 @@ export const getPlatformStats = async (req, res) => {
                 trialTenants,
                 expiredTenants,
                 pendingProofs,
+                pendingRegistrations,
                 totalRevenue,
                 mrr,
+                projectedMrr,
                 conversionRate,
                 totalAffiliates,
-                availableModules: allModules
+                availableModules: allModules,
+                systemHealth: {
+                    dbConnected: mongoose.connection.readyState === 1,
+                    uptimeSec: Math.floor(process.uptime())
+                }
             }
         });
     } catch (error) {
@@ -132,13 +151,49 @@ export const getAllTenants = async (req, res) => {
         const skip = (safePage - 1) * safeLimit;
 
         const [tenants, total] = await Promise.all([
-            Tenant.find(filter).sort({ createdAt: -1 }).skip(skip).limit(safeLimit),
+            Tenant.find(filter).sort({ createdAt: -1 }).skip(skip).limit(safeLimit).lean(),
             Tenant.countDocuments(filter)
         ]);
 
+        const tenantIds = tenants.map((t) => t._id);
+        const [roomStats, shiftStats, staffStats] = tenantIds.length > 0
+            ? await Promise.all([
+                LoungeRoom.aggregate([
+                    { $match: { tenantId: { $in: tenantIds } } },
+                    { $group: { _id: '$tenantId', count: { $sum: 1 } } }
+                ]),
+                LoungeShift.aggregate([
+                    { $match: { tenantId: { $in: tenantIds } } },
+                    { $group: { _id: '$tenantId', count: { $sum: 1 }, lastShiftAt: { $max: '$createdAt' } } }
+                ]),
+                User.aggregate([
+                    { $match: { tenantId: { $in: tenantIds }, role: 'TENANT_STAFF' } },
+                    { $group: { _id: '$tenantId', count: { $sum: 1 } } }
+                ])
+            ])
+            : [[], [], []];
+
+        const roomsMap = new Map(roomStats.map((r) => [String(r._id), r.count]));
+        const shiftsMap = new Map(shiftStats.map((s) => [String(s._id), { count: s.count, lastShiftAt: s.lastShiftAt }]));
+        const staffMap = new Map(staffStats.map((u) => [String(u._id), u.count]));
+
+        const enrichedTenants = tenants.map((t) => {
+            const tid = String(t._id);
+            const shiftInfo = shiftsMap.get(tid);
+            return {
+                ...t,
+                metrics: {
+                    roomsCount: roomsMap.get(tid) || 0,
+                    shiftsCount: shiftInfo?.count || 0,
+                    staffCount: staffMap.get(tid) || 0,
+                    lastShiftAt: shiftInfo?.lastShiftAt || null
+                }
+            };
+        });
+
         res.status(200).json({
             status: 'success',
-            data: tenants,
+            data: enrichedTenants,
             pagination: { total, page: safePage, pages: Math.ceil(total / safeLimit) }
         });
     } catch (error) {
@@ -506,5 +561,117 @@ export const getAllAffiliates = async (req, res) => {
     } catch (error) {
         console.error('getAllAffiliates Error:', error);
         res.status(500).json({ error: 'فشل جلب المسوقين' });
+    }
+};
+
+// 9. جلب التسجيلات المعلّقة (الذين لم يرسلوا كود التفعيل على واتساب بعد)
+export const getPendingRegistrations = async (req, res) => {
+    try {
+        const list = await PendingRegistration.find({ status: 'pending' })
+            .select('-passwordHash')
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
+        res.status(200).json({ status: 'success', data: list });
+    } catch (error) {
+        console.error('getPendingRegistrations Error:', error);
+        res.status(500).json({ error: 'فشل جلب التسجيلات المعلّقة' });
+    }
+};
+
+// 10. تفعيل تسجيل معلّق يدوياً من لوحة السوبر أدمن
+export const activatePendingRegistration = async (req, res) => {
+    try {
+        const { pendingId } = req.params;
+        const pending = await PendingRegistration.findById(pendingId);
+        if (!pending || pending.status !== 'pending') {
+            return res.status(404).json({ error: 'التسجيل المعلّق غير موجود أو تم تفعيله بالفعل' });
+        }
+        const { tenant } = await finalizeTenantCreation(pending);
+        res.status(200).json({
+            status: 'success',
+            message: `تم تفعيل صالة «${tenant.name}» يدوياً بنجاح`,
+            data: tenant
+        });
+    } catch (error) {
+        console.error('activatePendingRegistration Error:', error);
+        res.status(500).json({ error: error.message === 'ALREADY_REGISTERED' ? 'الرقم أو البريد مسجّل بالفعل' : 'فشل تفعيل التسجيل المعلّق' });
+    }
+};
+
+// 11. حذف صالة تست بالكامل (Cascade Delete)
+export const deleteTenantCascade = async (req, res) => {
+    try {
+        const { tenantId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(tenantId)) {
+            return res.status(400).json({ error: 'معرّف الصالة غير صالح' });
+        }
+
+        const tenant = await Tenant.findById(tenantId);
+        if (!tenant) {
+            return res.status(404).json({ error: 'الصالة غير موجودة' });
+        }
+
+        await Promise.all([
+            User.deleteMany({ tenantId }),
+            LoungeRoom.deleteMany({ tenantId }),
+            LoungeShift.deleteMany({ tenantId }),
+            LoungeProduct.deleteMany({ tenantId }),
+            LoungeSession.deleteMany({ tenantId }),
+            LoungeDirectOrder.deleteMany({ tenantId }),
+            LoungeRefund.deleteMany({ tenantId }),
+            PaymentProof.deleteMany({ tenantId }),
+            Tenant.deleteOne({ _id: tenantId })
+        ]);
+
+        res.status(200).json({
+            status: 'success',
+            message: `تم حذف صالة «${tenant.name}» وكل بياناتها نهائياً`
+        });
+    } catch (error) {
+        console.error('deleteTenantCascade Error:', error);
+        res.status(500).json({ error: 'فشل حذف الصالة' });
+    }
+};
+
+// 12. تصفير باسورد المالك أو PIN المدير للدعم السريع
+export const resetTenantCredentials = async (req, res) => {
+    try {
+        const { tenantId } = req.params;
+        const { newPassword, newPin } = req.body || {};
+
+        if (!mongoose.Types.ObjectId.isValid(tenantId)) {
+            return res.status(400).json({ error: 'معرّف الصالة غير صالح' });
+        }
+
+        const actions = [];
+
+        if (typeof newPassword === 'string' && newPassword.trim().length >= 6) {
+            const owner = await User.findOne({ tenantId, role: 'TENANT_OWNER' }).select('+password');
+            if (!owner) {
+                return res.status(404).json({ error: 'لم يتم العثور على حساب المالك لهذه الصالة' });
+            }
+            owner.password = newPassword.trim();
+            await owner.save();
+            actions.push('تم تحديث كلمة مرور المالك');
+        }
+
+        if (typeof newPin === 'string' && /^\d{4,8}$/.test(newPin.trim())) {
+            const hashedPin = await bcrypt.hash(newPin.trim(), 10);
+            await Tenant.updateOne({ _id: tenantId }, { $set: { loungeManagerPin: hashedPin } });
+            actions.push('تم تحديث PIN المدير');
+        }
+
+        if (actions.length === 0) {
+            return res.status(400).json({ error: 'أدخل كلمة مرور جديدة (6+ أحرف) أو PIN مدير (4-8 أرقام)' });
+        }
+
+        res.status(200).json({
+            status: 'success',
+            message: actions.join(' و') + ' بنجاح'
+        });
+    } catch (error) {
+        console.error('resetTenantCredentials Error:', error);
+        res.status(500).json({ error: 'فشل تحديث بيانات الدخول' });
     }
 };
