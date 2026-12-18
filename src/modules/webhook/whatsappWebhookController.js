@@ -1,5 +1,7 @@
 // src/modules/webhook/whatsappWebhookController.js
+import crypto from 'crypto';
 import PendingRegistration from '../../models/PendingRegistration.js';
+import PasswordReset from '../../models/PasswordReset.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
 import { normalizePhone } from '../../utils/phone.js';
 
@@ -122,6 +124,7 @@ export const handleWhatsAppWebhook = async (req, res) => {
                     const senderName = contact?.profile?.name || '';
                     const bodyText = extractIncomingContent(msg);
                     const codeMatch = msg?.type === 'text' ? bodyText.match(/SARH-\d{5}/i) : null;
+                    const resetMatch = msg?.type === 'text' ? bodyText.match(/RESET-\d{5}/i) : null;
 
                     // تحويل كل رسالة واردة لرقم Meta فوراً لتليجرام
                     await notifyTelegramWhatsApp({
@@ -130,8 +133,43 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         senderPhone,
                         msgType: msg?.type || 'unknown',
                         bodyText,
-                        isActivation: Boolean(codeMatch)
+                        isActivation: Boolean(codeMatch || resetMatch)
                     });
+
+                    if (resetMatch) {
+                        const resetCode = resetMatch[0].toUpperCase();
+                        const resetDoc = await PasswordReset.findOne({
+                            resetCode,
+                            status: 'pending',
+                            expiresAt: { $gt: new Date() }
+                        });
+
+                        if (!resetDoc) {
+                            await sendWhatsAppReply(
+                                senderRaw,
+                                'عذراً، كود استعادة كلمة المرور غير صحيح أو انتهت صلاحيته. يرجى طلب كود جديد من صفحة تسجيل الدخول.'
+                            );
+                            continue;
+                        }
+
+                        if (resetDoc.phone !== senderPhone) {
+                            await sendWhatsAppReply(
+                                senderRaw,
+                                `يرجى إرسال كود الاستعادة من نفس رقم الموبايل المسجّل بالحساب (${resetDoc.phone}) لتأكيد هويتك.`
+                            );
+                            continue;
+                        }
+
+                        resetDoc.status = 'verified';
+                        resetDoc.resetToken = crypto.randomBytes(24).toString('hex');
+                        await resetDoc.save();
+
+                        await sendWhatsAppReply(
+                            senderRaw,
+                            'تم التحقق من رقمك بنجاح ✅\nارجع الآن لصفحة استعادة كلمة المرور في صَرْح واكتب كلمة المرور الجديدة.'
+                        );
+                        continue;
+                    }
 
                     if (!codeMatch) {
                         await sendWhatsAppReply(
