@@ -121,9 +121,11 @@ export const openLoungeShift = async (req, res) => {
 
         const count = await LoungeShift.countDocuments({ tenantId });
         const shiftNumber = `LSH-${String(count + 1).padStart(4, '0')}`;
-        const cleanCashier = typeof cashierName === 'string' && cashierName.trim()
-            ? cashierName.trim().slice(0, 80)
-            : 'كاشير الصالة';
+        const cleanCashier = req.user?.role === 'TENANT_STAFF'
+            ? (typeof req.user.name === 'string' && req.user.name.trim() ? req.user.name.trim().slice(0, 80) : 'كاشير الصالة')
+            : (typeof cashierName === 'string' && cashierName.trim()
+                ? cashierName.trim().slice(0, 80)
+                : 'كاشير الصالة');
 
         const shift = await LoungeShift.create({
             tenantId,
