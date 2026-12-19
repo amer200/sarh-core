@@ -367,7 +367,17 @@ export const getRoomsWithActiveSessions = async (req, res) => {
 export const saveLoungeRoom = async (req, res) => {
     try {
         const tenantId = getTenantId(req);
-        const { id, name, deviceType = 'PS', supportsPS4, supportsPS5, rates = {} } = req.body || {};
+        const {
+            id,
+            name,
+            deviceType = 'PS',
+            supportsPS4,
+            supportsPS5,
+            rates = {},
+            category,
+            icon,
+            billingMode = 'ps'
+        } = req.body || {};
 
         if (typeof name !== 'string' || !name.trim()) {
             return res.status(400).json({ error: 'اسم الجهاز أو الغرفة مطلوب' });
@@ -384,18 +394,45 @@ export const saveLoungeRoom = async (req, res) => {
             ps5Flag = false;
         }
 
-        const cleanRates = {
-            ps4Single: Math.max(0, Number(rates.ps4Single ?? 25) || 0),
-            ps4Multi: Math.max(0, Number(rates.ps4Multi ?? 35) || 0),
-            ps5Single: Math.max(0, Number(rates.ps5Single ?? 45) || 0),
-            ps5Multi: Math.max(0, Number(rates.ps5Multi ?? 60) || 0),
-            simPrice: Math.max(0, Number(rates.simPrice ?? 60) || 0)
-        };
+        const cleanBillingMode = ['ps', 'hourly', 'orders_only'].includes(billingMode) ? billingMode : 'ps';
+        const cleanCategory = typeof category === 'string' && category.trim()
+            ? category.trim().slice(0, 40)
+            : (cleanBillingMode === 'orders_only' ? 'كافيه' : cleanType === 'SIM' ? 'محاكيات' : 'بلايستيشن');
+        const cleanIcon = typeof icon === 'string' && icon.trim()
+            ? icon.trim().slice(0, 8)
+            : (cleanBillingMode === 'orders_only' ? '☕' : cleanType === 'SIM' ? '🏎️' : '🎮');
+
+        if (cleanBillingMode === 'orders_only' || cleanBillingMode === 'hourly') {
+            ps4Flag = true;
+            ps5Flag = false;
+        }
+
+        const hourlyRate = Math.max(0, Number(rates.ps4Single ?? 40) || 0);
+        const cleanRates = cleanBillingMode === 'orders_only'
+            ? { ps4Single: 0, ps4Multi: 0, ps5Single: 0, ps5Multi: 0, simPrice: 0 }
+            : cleanBillingMode === 'hourly'
+                ? { ps4Single: hourlyRate, ps4Multi: hourlyRate, ps5Single: hourlyRate, ps5Multi: hourlyRate, simPrice: hourlyRate }
+                : {
+                    ps4Single: Math.max(0, Number(rates.ps4Single ?? 25) || 0),
+                    ps4Multi: Math.max(0, Number(rates.ps4Multi ?? 35) || 0),
+                    ps5Single: Math.max(0, Number(rates.ps5Single ?? 45) || 0),
+                    ps5Multi: Math.max(0, Number(rates.ps5Multi ?? 60) || 0),
+                    simPrice: Math.max(0, Number(rates.simPrice ?? 60) || 0)
+                };
 
         if (id && isValidObjectId(String(id))) {
             const updated = await LoungeRoom.findOneAndUpdate(
                 { _id: id, tenantId },
-                { name: name.trim().slice(0, 80), deviceType: cleanType, supportsPS4: ps4Flag, supportsPS5: ps5Flag, rates: cleanRates },
+                {
+                    name: name.trim().slice(0, 80),
+                    category: cleanCategory,
+                    icon: cleanIcon,
+                    billingMode: cleanBillingMode,
+                    deviceType: cleanType,
+                    supportsPS4: ps4Flag,
+                    supportsPS5: ps5Flag,
+                    rates: cleanRates
+                },
                 { new: true }
             );
             if (!updated) return res.status(404).json({ error: 'الغرفة غير موجودة' });
@@ -405,6 +442,9 @@ export const saveLoungeRoom = async (req, res) => {
         const created = await LoungeRoom.create({
             tenantId,
             name: name.trim().slice(0, 80),
+            category: cleanCategory,
+            icon: cleanIcon,
+            billingMode: cleanBillingMode,
             deviceType: cleanType,
             supportsPS4: ps4Flag,
             supportsPS5: ps5Flag,
