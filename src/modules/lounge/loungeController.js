@@ -524,6 +524,8 @@ export const calculateSessionBilling = (session, room, now = new Date()) => {
     const intervalsDetails = [];
     const customMinMins = Math.max(0, Math.min(180, Math.round(Number(room && room.minBillableMinutes) || 0)));
 
+    const resolveRate = (val, fallback) => (val !== undefined && val !== null && Number.isFinite(Number(val)) ? Number(val) : fallback);
+
     if (room && room.billingMode === 'orders_only') {
         totalBilledMins = 0;
         intervalsDetails.push({
@@ -544,7 +546,7 @@ export const calculateSessionBilling = (session, room, now = new Date()) => {
                 : Math.max(30, Math.ceil((totalActualMins - 5) / 30) * 30);
         }
 
-        const simRate = (room.rates && room.rates.simPrice) ? Number(room.rates.simPrice) : 60;
+        const simRate = resolveRate(room.rates && room.rates.simPrice, 60);
         const simCost = Math.round((totalBilledMins / 60) * simRate);
 
         intervalsDetails.push({
@@ -577,12 +579,12 @@ export const calculateSessionBilling = (session, room, now = new Date()) => {
             let rate = 0;
             if (session.consoleType === 'PS4') {
                 rate = inv.playMode === 'multi'
-                    ? ((room && room.rates && room.rates.ps4Multi) ? Number(room.rates.ps4Multi) : 30)
-                    : ((room && room.rates && room.rates.ps4Single) ? Number(room.rates.ps4Single) : 20);
+                    ? resolveRate(room && room.rates && room.rates.ps4Multi, 30)
+                    : resolveRate(room && room.rates && room.rates.ps4Single, 20);
             } else {
                 rate = inv.playMode === 'multi'
-                    ? ((room && room.rates && room.rates.ps5Multi) ? Number(room.rates.ps5Multi) : 50)
-                    : ((room && room.rates && room.rates.ps5Single) ? Number(room.rates.ps5Single) : 40);
+                    ? resolveRate(room && room.rates && room.rates.ps5Multi, 50)
+                    : resolveRate(room && room.rates && room.rates.ps5Single, 40);
             }
 
             const cost = Math.round((billedForInv / 60) * (rate || 0));
