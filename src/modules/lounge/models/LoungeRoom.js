@@ -9,6 +9,13 @@ const loungeRoomSchema = new mongoose.Schema({
         index: true
     },
     name: { type: String, required: true, trim: true },
+    category: { type: String, default: 'بلايستيشن', trim: true },
+    icon: { type: String, default: '🎮', trim: true },
+    billingMode: {
+        type: String,
+        enum: ['ps', 'hourly', 'orders_only'],
+        default: 'ps'
+    },
     deviceType: {
         type: String,
         enum: ['PS', 'SIM'],
