@@ -16,6 +16,12 @@ const loungeRoomSchema = new mongoose.Schema({
         enum: ['ps', 'hourly', 'orders_only'],
         default: 'ps'
     },
+    minBillableMinutes: {
+        type: Number,
+        default: 0,
+        min: 0,
+        max: 180
+    },
     deviceType: {
         type: String,
         enum: ['PS', 'SIM'],

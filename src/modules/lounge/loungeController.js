@@ -376,7 +376,8 @@ export const saveLoungeRoom = async (req, res) => {
             rates = {},
             category,
             icon,
-            billingMode = 'ps'
+            billingMode = 'ps',
+            minBillableMinutes = 0
         } = req.body || {};
 
         if (typeof name !== 'string' || !name.trim()) {
@@ -395,6 +396,10 @@ export const saveLoungeRoom = async (req, res) => {
         }
 
         const cleanBillingMode = ['ps', 'hourly', 'orders_only'].includes(billingMode) ? billingMode : 'ps';
+        const parsedMinMins = Math.round(Number(minBillableMinutes) || 0);
+        const cleanMinBillableMinutes = cleanBillingMode === 'orders_only'
+            ? 0
+            : Math.min(180, Math.max(0, parsedMinMins));
         const cleanCategory = typeof category === 'string' && category.trim()
             ? category.trim().slice(0, 40)
             : (cleanBillingMode === 'orders_only' ? 'كافيه' : cleanType === 'SIM' ? 'محاكيات' : 'بلايستيشن');
@@ -428,6 +433,7 @@ export const saveLoungeRoom = async (req, res) => {
                     category: cleanCategory,
                     icon: cleanIcon,
                     billingMode: cleanBillingMode,
+                    minBillableMinutes: cleanMinBillableMinutes,
                     deviceType: cleanType,
                     supportsPS4: ps4Flag,
                     supportsPS5: ps5Flag,
@@ -445,6 +451,7 @@ export const saveLoungeRoom = async (req, res) => {
             category: cleanCategory,
             icon: cleanIcon,
             billingMode: cleanBillingMode,
+            minBillableMinutes: cleanMinBillableMinutes,
             deviceType: cleanType,
             supportsPS4: ps4Flag,
             supportsPS5: ps5Flag,
@@ -515,10 +522,22 @@ export const calculateSessionBilling = (session, room, now = new Date()) => {
 
     let totalBilledMins = 0;
     const intervalsDetails = [];
+    const customMinMins = Math.max(0, Math.min(180, Math.round(Number(room && room.minBillableMinutes) || 0)));
 
-    if (room && room.deviceType === 'SIM') {
+    if (room && room.billingMode === 'orders_only') {
+        totalBilledMins = 0;
+        intervalsDetails.push({
+            mode: 'طلبات فقط',
+            billedMins: 0,
+            cost: 0
+        });
+    } else if (room && (room.billingMode === 'hourly' || room.deviceType === 'SIM')) {
         if (targetMins > 0 && totalActualMins <= targetMins + 5) {
             totalBilledMins = targetMins;
+        } else if (customMinMins > 0) {
+            totalBilledMins = totalActualMins <= customMinMins
+                ? customMinMins
+                : Math.max(customMinMins, Math.ceil((totalActualMins - 5) / 15) * 15);
         } else {
             totalBilledMins = totalActualMins <= 5
                 ? 30
@@ -529,7 +548,7 @@ export const calculateSessionBilling = (session, room, now = new Date()) => {
         const simCost = Math.round((totalBilledMins / 60) * simRate);
 
         intervalsDetails.push({
-            mode: 'محاكي قيادة',
+            mode: room.billingMode === 'hourly' ? (room.category || 'ساعة موحدة') : 'محاكي قيادة',
             billedMins: totalBilledMins,
             cost: simCost
         });
@@ -537,6 +556,10 @@ export const calculateSessionBilling = (session, room, now = new Date()) => {
         // احترام الوقت المحدد المتفق عليه مع العميل (مع 5 دقائق سماحية لإيقاف الجهاز بعد الجرس)
         if (targetMins > 0 && totalActualMins <= targetMins + 5) {
             totalBilledMins = targetMins;
+        } else if (customMinMins > 0) {
+            totalBilledMins = totalActualMins <= customMinMins
+                ? customMinMins
+                : Math.max(customMinMins, Math.ceil((totalActualMins - 5) / 15) * 15);
         } else {
             totalBilledMins = 60;
             if (totalActualMins >= 75) {
