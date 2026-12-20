@@ -90,7 +90,6 @@ async function ensureDemoSandbox() {
         tenant = await Tenant.create({
             name: 'صالة صَرْح التجريبية (Demo)',
             subdomain: DEMO_SUBDOMAIN,
-            phone: '01000000000',
             country: 'EG',
             currency: 'ج.م',
             isActive: true,
@@ -119,7 +118,6 @@ async function ensureDemoSandbox() {
             name: 'زائر الديمو',
             email: DEMO_EMAIL,
             password: crypto.randomBytes(16).toString('hex'),
-            phone: '01000000000',
             role: 'TENANT_OWNER',
             tenantId: tenant._id,
             isActive: true
@@ -172,7 +170,7 @@ export const demoLogin = async (req, res) => {
                 $inc: { visits: 1 },
                 $set: { rawPhone, lastVisitAt: new Date(), ip, userAgent }
             },
-            { upsert: true, new: true }
+            { upsert: true, returnDocument: 'after' }
         );
 
         const user = await ensureDemoSandbox();
@@ -195,7 +193,10 @@ export const demoLogin = async (req, res) => {
         });
     } catch (error) {
         console.error('Demo Login Error:', error);
-        return res.status(500).json({ error: 'تعذر فتح الديمو التجريبي حالياً' });
+        return res.status(500).json({
+            error: 'تعذر فتح الديمو التجريبي حالياً',
+            detail: error?.message || 'unknown_error'
+        });
     }
 };
 
