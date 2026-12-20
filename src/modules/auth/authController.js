@@ -90,6 +90,7 @@ async function ensureDemoSandbox() {
         tenant = await Tenant.create({
             name: 'صالة صَرْح التجريبية (Demo)',
             subdomain: DEMO_SUBDOMAIN,
+            email: DEMO_EMAIL,
             country: 'EG',
             currency: 'ج.م',
             isActive: true,
