@@ -82,6 +82,24 @@ export const login = async (req, res) => {
 
 const DEMO_SUBDOMAIN = 'demo-sandbox';
 const DEMO_EMAIL = 'demo-sandbox@sarh.cloud';
+const DEMO_RATE_WINDOW_MS = 15 * 60 * 1000;
+const DEMO_RATE_MAX = 10;
+const demoRateMap = new Map();
+
+function isDemoRateLimited(ip) {
+    const key = ip || 'unknown';
+    const now = Date.now();
+    const entry = demoRateMap.get(key);
+    if (!entry || now - entry.windowStart > DEMO_RATE_WINDOW_MS) {
+        demoRateMap.set(key, { count: 1, windowStart: now });
+        return false;
+    }
+    entry.count += 1;
+    if (entry.count > DEMO_RATE_MAX) {
+        return true;
+    }
+    return false;
+}
 
 async function ensureDemoSandbox() {
     let tenant = await Tenant.findOne({ subdomain: DEMO_SUBDOMAIN });
@@ -162,7 +180,10 @@ export const demoLogin = async (req, res) => {
             return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (11 رقم يبدأ بـ 01)' });
         }
 
-        const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').slice(0, 100);
+        const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim().slice(0, 100);
+        if (isDemoRateLimited(ip)) {
+            return res.status(429).json({ error: 'تم تجاوز الحد المسموح لمحاولات فتح الديمو، يرجى المحاولة بعد 15 دقيقة' });
+        }
         const userAgent = String(req.headers['user-agent'] || '').slice(0, 250);
 
         await DemoLead.findOneAndUpdate(
@@ -225,6 +246,10 @@ export const requestPasswordReset = async (req, res) => {
 
         if (!user) {
             return res.status(404).json({ error: 'لم نجد حساباً مسجلاً بهذه البيانات' });
+        }
+
+        if (user.email === DEMO_EMAIL) {
+            return res.status(403).json({ error: 'لا يمكن تغيير كلمة مرور الحساب التجريبي (Demo).' });
         }
 
         if (user.role === 'TENANT_STAFF') {
