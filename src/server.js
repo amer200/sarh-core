@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import app from './app.js';
 import LoungeShift from './modules/lounge/models/LoungeShift.js';
 import LoungeSession from './modules/lounge/models/LoungeSession.js';
+import Tenant from './models/Tenant.js';
 import { runBootstrapSeed } from './seeders/bootstrapSeed.js';
 
 const PORT = process.env.PORT || 5000;
@@ -25,6 +26,7 @@ mongoose.connect(CENTRAL_DB_URI)
 
         // تشغيل الفهارس والتهيئة الأساسية بالتوازي على نفس الاتصال دون تعطيل استجابة السيرفر
         Promise.all([
+            Tenant.collection.dropIndex('ownerEmail_1').catch(() => {}),
             LoungeShift.init(),
             LoungeSession.init(),
             runBootstrapSeed()
