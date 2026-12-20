@@ -194,10 +194,7 @@ export const demoLogin = async (req, res) => {
         });
     } catch (error) {
         console.error('Demo Login Error:', error);
-        return res.status(500).json({
-            error: 'تعذر فتح الديمو التجريبي حالياً',
-            detail: error?.message || 'unknown_error'
-        });
+        return res.status(500).json({ error: 'تعذر فتح الديمو التجريبي حالياً' });
     }
 };
 
