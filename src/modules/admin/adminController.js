@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
+import DemoLead from '../../models/DemoLead.js';
 import Affiliate from '../../models/Affiliate.js';
 import PaymentProof from '../../models/PaymentProof.js';
 import AppModule from '../../models/AppModule.js';
@@ -673,5 +674,18 @@ export const resetTenantCredentials = async (req, res) => {
     } catch (error) {
         console.error('resetTenantCredentials Error:', error);
         res.status(500).json({ error: 'فشل تحديث بيانات الدخول' });
+    }
+};
+
+export const getDemoLeads = async (req, res) => {
+    try {
+        const leads = await DemoLead.find({})
+            .sort({ lastVisitAt: -1 })
+            .limit(200)
+            .lean();
+        res.status(200).json({ status: 'success', count: leads.length, data: leads });
+    } catch (error) {
+        console.error('getDemoLeads Error:', error);
+        res.status(500).json({ error: 'فشل تحميل قائمة زوار الديمو' });
     }
 };

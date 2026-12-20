@@ -4,6 +4,9 @@ import jwt from 'jsonwebtoken';
 import User from '../../models/User.js';
 import Tenant from '../../models/Tenant.js';
 import PasswordReset from '../../models/PasswordReset.js';
+import DemoLead from '../../models/DemoLead.js';
+import RestaurantTable from '../../models/RestaurantTable.js';
+import Product from '../../models/Product.js';
 import { normalizePhone, buildPhoneLookupVariants } from '../../utils/phone.js';
 
 const WHATSAPP_BOT_NUMBER = process.env.WHATSAPP_BOT_NUMBER || '201202448635';
@@ -74,6 +77,125 @@ export const login = async (req, res) => {
     } catch (error) {
         console.error('Login Error:', error);
         res.status(500).json({ error: 'فشل تسجيل الدخول' });
+    }
+};
+
+const DEMO_SUBDOMAIN = 'demo-sandbox';
+const DEMO_EMAIL = 'demo-sandbox@sarh.cloud';
+
+async function ensureDemoSandbox() {
+    let tenant = await Tenant.findOne({ subdomain: DEMO_SUBDOMAIN });
+    if (!tenant) {
+        const farFuture = new Date(Date.now() + 365 * 5 * 24 * 60 * 60 * 1000);
+        tenant = await Tenant.create({
+            name: 'صالة صَرْح التجريبية (Demo)',
+            subdomain: DEMO_SUBDOMAIN,
+            phone: '01000000000',
+            country: 'EG',
+            currency: 'ج.م',
+            isActive: true,
+            allowedModules: ['lounge'],
+            subscription: {
+                status: 'active',
+                plan: 'yearly',
+                expiresAt: farFuture
+            },
+            subscriptions: {
+                lounge: {
+                    status: 'active',
+                    plan: 'yearly',
+                    expiresAt: farFuture
+                }
+            }
+        });
+    }
+
+    let user = await User.findOne({ email: DEMO_EMAIL }).populate(
+        'tenantId',
+        'name subdomain currency country phone isActive subscription subscriptions allowedModules'
+    );
+    if (!user) {
+        await User.create({
+            name: 'زائر الديمو',
+            email: DEMO_EMAIL,
+            password: crypto.randomBytes(16).toString('hex'),
+            phone: '01000000000',
+            role: 'TENANT_OWNER',
+            tenantId: tenant._id,
+            isActive: true
+        });
+        user = await User.findOne({ email: DEMO_EMAIL }).populate(
+            'tenantId',
+            'name subdomain currency country phone isActive subscription subscriptions allowedModules'
+        );
+    }
+
+    const existingRooms = await RestaurantTable.countDocuments({ tenantId: tenant._id });
+    if (existingRooms === 0) {
+        await RestaurantTable.insertMany([
+            { tenantId: tenant._id, name: 'PS5 - VIP 1', type: 'PS5', singleRate: 50, multiRate: 70, status: 'AVAILABLE' },
+            { tenantId: tenant._id, name: 'PS5 - Room 2', type: 'PS5', singleRate: 45, multiRate: 65, status: 'AVAILABLE' },
+            { tenantId: tenant._id, name: 'PS4 - Room 3', type: 'PS4', singleRate: 30, multiRate: 45, status: 'AVAILABLE' },
+            { tenantId: tenant._id, name: 'بلياردو 1', type: 'BILLIARDS', singleRate: 40, multiRate: 40, status: 'AVAILABLE' },
+            { tenantId: tenant._id, name: 'ترابيزة كافيه 1', type: 'CAFE', singleRate: 0, multiRate: 0, status: 'AVAILABLE' }
+        ]).catch(() => {});
+    }
+
+    const existingProducts = await Product.countDocuments({ tenantId: tenant._id });
+    if (existingProducts === 0) {
+        await Product.insertMany([
+            { tenantId: tenant._id, name: 'بيبسي كانز', price: 20, costPrice: 12, category: 'مشروبات باردة', stock: 48, trackStock: true },
+            { tenantId: tenant._id, name: 'قهوة تركي', price: 25, costPrice: 6, category: 'مشروبات ساخنة', stock: 0, trackStock: false },
+            { tenantId: tenant._id, name: 'شاي', price: 15, costPrice: 3, category: 'مشروبات ساخنة', stock: 0, trackStock: false },
+            { tenantId: tenant._id, name: 'إندومي', price: 30, costPrice: 14, category: 'سناكس', stock: 24, trackStock: true }
+        ]).catch(() => {});
+    }
+
+    return user;
+}
+
+export const demoLogin = async (req, res) => {
+    try {
+        const rawPhone = String(req.body?.phone || '').trim();
+        const digits = rawPhone.replace(/[^\d]/g, '').replace(/^20/, '0');
+
+        if (!/^01[0125]\d{8}$/.test(digits)) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (11 رقم يبدأ بـ 01)' });
+        }
+
+        const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').slice(0, 100);
+        const userAgent = String(req.headers['user-agent'] || '').slice(0, 250);
+
+        await DemoLead.findOneAndUpdate(
+            { phone: digits },
+            {
+                $inc: { visits: 1 },
+                $set: { rawPhone, lastVisitAt: new Date(), ip, userAgent }
+            },
+            { upsert: true, new: true }
+        );
+
+        const user = await ensureDemoSandbox();
+        const tenantId = user.tenantId ? user.tenantId._id : null;
+        const token = signToken(user._id, user.role, tenantId, { isDemo: true });
+
+        return res.status(200).json({
+            status: 'success',
+            isDemo: true,
+            token,
+            data: {
+                id: user._id,
+                name: user.name,
+                email: user.email,
+                phone: user.phone || '',
+                role: user.role,
+                tenantId: user.tenantId,
+                isDemo: true
+            }
+        });
+    } catch (error) {
+        console.error('Demo Login Error:', error);
+        return res.status(500).json({ error: 'تعذر فتح الديمو التجريبي حالياً' });
     }
 };
 
