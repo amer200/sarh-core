@@ -98,6 +98,7 @@ app.use('/api/v1/modules', appModuleRoutes);
 app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/lounge', loungeRoutes);
+app.use('/api/v1/affiliates', affiliateRoutes);
 
 // المسارات المؤجلة لما بعد v1 (تُفعّل فقط بمتغيرات البيئة عند الحاجة)
 if (process.env.ENABLE_AFFILIATES === 'true') {
