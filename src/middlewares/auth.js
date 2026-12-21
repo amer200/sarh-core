@@ -34,6 +34,24 @@ export const protect = async (req, res, next) => {
             }
         }
 
+        req.isDemo = Boolean(decoded.isDemo || currentUser.email === 'demo-sandbox@sarh.cloud');
+        if (req.isDemo && req.method !== 'GET') {
+            const url = (req.originalUrl || '').toLowerCase();
+            const isBlockedDemoMutation =
+                url.includes('/settings') ||
+                url.includes('/pin') ||
+                url.includes('/password') ||
+                url.includes('/staff') ||
+                url.includes('/users') ||
+                url.includes('/profile');
+            if (isBlockedDemoMutation) {
+                return res.status(403).json({
+                    code: 'DEMO_RESTRICTED',
+                    error: 'تعديل الإعدادات أو كلمة المرور أو الـ PIN غير متاح في الوضع التجريبي (Demo)'
+                });
+            }
+        }
+
         req.user = currentUser;
         next();
     } catch (error) {
