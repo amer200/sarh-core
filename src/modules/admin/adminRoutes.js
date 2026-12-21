@@ -12,7 +12,10 @@ import {
     activatePendingRegistration,
     deleteTenantCascade,
     resetTenantCredentials,
-    getDemoLeads
+    getDemoLeads,
+    importSalesLeads,
+    assignSalesLeadsBatch,
+    getSalesLeadsSummary
 } from './adminController.js';
 import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 
@@ -33,5 +36,8 @@ router.post('/pending-registrations/:pendingId/activate', activatePendingRegistr
 router.post('/proofs/reject', rejectPaymentProof);
 router.get('/affiliates', getAllAffiliates);
 router.get('/demo-leads', getDemoLeads);
+router.post('/sales-leads/import', importSalesLeads);
+router.post('/sales-leads/assign', assignSalesLeadsBatch);
+router.get('/sales-leads/summary', getSalesLeadsSummary);
 
 export default router;

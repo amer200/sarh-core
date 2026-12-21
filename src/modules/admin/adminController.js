@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import Tenant from '../../models/Tenant.js';
 import User from '../../models/User.js';
 import DemoLead from '../../models/DemoLead.js';
+import SalesLead from '../../models/SalesLead.js';
 import Affiliate from '../../models/Affiliate.js';
 import PaymentProof from '../../models/PaymentProof.js';
 import AppModule from '../../models/AppModule.js';
@@ -687,5 +688,131 @@ export const getDemoLeads = async (req, res) => {
     } catch (error) {
         console.error('getDemoLeads Error:', error);
         res.status(500).json({ error: 'فشل تحميل قائمة زوار الديمو' });
+    }
+};
+
+export const importSalesLeads = async (req, res) => {
+    try {
+        const rows = Array.isArray(req.body?.leads) ? req.body.leads : [];
+        if (rows.length === 0) {
+            return res.status(400).json({ error: 'يرجى إرسال قائمة leads غير فارغة' });
+        }
+
+        let inserted = 0;
+        let skipped = 0;
+        for (const row of rows) {
+            const name = String(row?.name || '').trim();
+            const phone = String(row?.phone || '').replace(/[^\d]/g, '').replace(/^20/, '0');
+            if (!name || !/^01[0125]\d{8}$/.test(phone)) {
+                skipped += 1;
+                continue;
+            }
+            const resUpsert = await SalesLead.updateOne(
+                { phone },
+                {
+                    $setOnInsert: {
+                        name,
+                        phone,
+                        city: String(row?.city || '').trim(),
+                        category: String(row?.category || 'صالة ألعاب / كافيه').trim(),
+                        source: String(row?.source || 'CRM').trim()
+                    }
+                },
+                { upsert: true }
+            );
+            if (resUpsert.upsertedCount > 0) inserted += 1;
+            else skipped += 1;
+        }
+
+        const total = await SalesLead.countDocuments();
+        res.status(200).json({ status: 'success', data: { inserted, skipped, total } });
+    } catch (error) {
+        console.error('importSalesLeads Error:', error);
+        res.status(500).json({ error: 'فشل استيراد أرقام المبيعات' });
+    }
+};
+
+export const assignSalesLeadsBatch = async (req, res) => {
+    try {
+        const { affiliateId, count = 30 } = req.body || {};
+        const batchSize = Math.min(Math.max(Number(count) || 30, 1), 100);
+        if (!affiliateId || !mongoose.Types.ObjectId.isValid(affiliateId)) {
+            return res.status(400).json({ error: 'يرجى اختيار مسوّقة / تيليسيلز صالحة' });
+        }
+
+        const affiliate = await Affiliate.findById(affiliateId).lean();
+        if (!affiliate) {
+            return res.status(404).json({ error: 'حساب المسوّقة غير موجود' });
+        }
+
+        const unassigned = await SalesLead.find({ assignedTo: null })
+            .sort({ createdAt: 1 })
+            .limit(batchSize)
+            .select('_id')
+            .lean();
+
+        if (unassigned.length === 0) {
+            return res.status(200).json({ status: 'success', data: { assignedCount: 0, message: 'لا توجد أرقام غير موزعة حالياً' } });
+        }
+
+        const ids = unassigned.map((d) => d._id);
+        await SalesLead.updateMany(
+            { _id: { $in: ids } },
+            { $set: { assignedTo: affiliate._id, assignedAt: new Date() } }
+        );
+
+        res.status(200).json({
+            status: 'success',
+            data: { assignedCount: ids.length, affiliateName: affiliate.fullName }
+        });
+    } catch (error) {
+        console.error('assignSalesLeadsBatch Error:', error);
+        res.status(500).json({ error: 'فشل توزيع دفعة الأرقام' });
+    }
+};
+
+export const getSalesLeadsSummary = async (req, res) => {
+    try {
+        const [allLeads, affiliates] = await Promise.all([
+            SalesLead.find({}).sort({ updatedAt: -1 }).lean(),
+            Affiliate.find({}).select('fullName phone email referralCode wallet isActive').lean()
+        ]);
+
+        const totals = {
+            total: allLeads.length,
+            unassigned: allLeads.filter((l) => !l.assignedTo).length,
+            assigned: allLeads.filter((l) => Boolean(l.assignedTo)).length,
+            contacted: allLeads.filter((l) => l.status !== 'new').length,
+            interested: allLeads.filter((l) => l.status === 'interested').length,
+            demo_started: allLeads.filter((l) => l.status === 'demo_started').length,
+            converted: allLeads.filter((l) => l.status === 'converted').length
+        };
+
+        const affiliateStats = affiliates.map((aff) => {
+            const mine = allLeads.filter((l) => l.assignedTo && String(l.assignedTo) === String(aff._id));
+            return {
+                _id: aff._id,
+                fullName: aff.fullName,
+                phone: aff.phone || '',
+                referralCode: aff.referralCode,
+                assignedCount: mine.length,
+                contactedCount: mine.filter((l) => l.status !== 'new').length,
+                interestedCount: mine.filter((l) => l.status === 'interested').length,
+                demoStartedCount: mine.filter((l) => l.status === 'demo_started').length,
+                convertedCount: mine.filter((l) => l.status === 'converted').length
+            };
+        });
+
+        res.status(200).json({
+            status: 'success',
+            data: {
+                totals,
+                affiliates: affiliateStats,
+                recentLeads: allLeads.slice(0, 50)
+            }
+        });
+    } catch (error) {
+        console.error('getSalesLeadsSummary Error:', error);
+        res.status(500).json({ error: 'فشل تحميل ملخص التيليسيلز' });
     }
 };

@@ -2,6 +2,7 @@
 import Affiliate from '../../models/Affiliate.js';
 import User from '../../models/User.js';
 import Tenant from '../../models/Tenant.js';
+import SalesLead from '../../models/SalesLead.js';
 import crypto from 'crypto';
 
 export const registerAffiliate = async(req, res) => {
@@ -156,5 +157,62 @@ export const requestPayout = async(req, res) => {
         });
     } catch (error) {
         res.status(500).json({ error: 'فشل في إرسال طلب السحب', details: error.message });
+    }
+};
+
+const ALLOWED_LEAD_STATUSES = ['new', 'no_answer', 'callback', 'interested', 'demo_started', 'converted', 'not_interested'];
+
+export const getMySalesLeads = async (req, res) => {
+    try {
+        const affiliateId = req.user.affiliateId;
+        if (!affiliateId) {
+            return res.status(403).json({ error: 'الحساب الحالي غير مرتبط بملف مسوق' });
+        }
+
+        const leads = await SalesLead.find({ assignedTo: affiliateId })
+            .sort({ status: 1, updatedAt: -1 })
+            .limit(100)
+            .lean();
+
+        res.status(200).json({ status: 'success', count: leads.length, data: leads });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل في تحميل أرقام المتابعة', details: error.message });
+    }
+};
+
+export const updateMySalesLead = async (req, res) => {
+    try {
+        const affiliateId = req.user.affiliateId;
+        if (!affiliateId) {
+            return res.status(403).json({ error: 'الحساب الحالي غير مرتبط بملف مسوق' });
+        }
+
+        const { id } = req.params;
+        const { status, notes, nextFollowUpAt } = req.body || {};
+
+        const update = { lastCallAt: new Date() };
+        if (status && ALLOWED_LEAD_STATUSES.includes(status)) {
+            update.status = status;
+        }
+        if (typeof notes === 'string') {
+            update.notes = notes.trim().slice(0, 500);
+        }
+        if (nextFollowUpAt !== undefined) {
+            update.nextFollowUpAt = nextFollowUpAt ? new Date(nextFollowUpAt) : null;
+        }
+
+        const lead = await SalesLead.findOneAndUpdate(
+            { _id: id, assignedTo: affiliateId },
+            { $set: update, $inc: { callCount: 1 } },
+            { returnDocument: 'after' }
+        ).lean();
+
+        if (!lead) {
+            return res.status(404).json({ error: 'العميل غير موجود ضمن دفعتك الحالية' });
+        }
+
+        res.status(200).json({ status: 'success', data: lead });
+    } catch (error) {
+        res.status(500).json({ error: 'فشل في تحديث حالة العميل', details: error.message });
     }
 };
