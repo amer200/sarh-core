@@ -16,6 +16,7 @@ import adminRoutes from './modules/admin/adminRoutes.js';
 import retailRoutes from './modules/retail/retailRoutes.js';
 import loungeRoutes from './modules/lounge/loungeRoutes.js';
 import surveyRoutes from './modules/survey/surveyRoutes.js';
+import ridersRoutes from './modules/riders/ridersRoutes.js';
 import whatsappWebhookRoutes from './modules/webhook/whatsappWebhookRoutes.js';
 
 const app = express();
@@ -100,6 +101,7 @@ app.use('/api/v1/subscriptions', subscriptionRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/lounge', loungeRoutes);
 app.use('/api/v1/surveys', surveyRoutes);
+app.use('/api/v1/riders', ridersRoutes);
 app.use('/api/v1/affiliates', affiliateRoutes);
 
 // المسارات المؤجلة لما بعد v1 (تُفعّل فقط بمتغيرات البيئة عند الحاجة)

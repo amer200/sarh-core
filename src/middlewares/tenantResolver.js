@@ -34,6 +34,7 @@ export const resolveTenant = async (req, res, next) => {
             req.path.startsWith('/api/v1/modules') ||
             req.path.startsWith('/api/v1/affiliates') ||
             req.path.startsWith('/api/v1/surveys') ||
+            req.path.startsWith('/api/v1/riders') ||
             req.path.startsWith('/api/v1/lounge/public') ||
             req.path.startsWith('/api/v1/subscriptions/admin') ||
             req.path === '/health';
