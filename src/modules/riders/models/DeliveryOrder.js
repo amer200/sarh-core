@@ -1,8 +1,19 @@
 // src/modules/riders/models/DeliveryOrder.js
+import crypto from 'crypto';
 import mongoose from 'mongoose';
+
+const coordsSchema = new mongoose.Schema({
+    lat: { type: Number, default: null },
+    lng: { type: Number, default: null }
+}, { _id: false });
 
 const deliveryOrderSchema = new mongoose.Schema({
     orderCode: {
+        type: String,
+        unique: true,
+        index: true
+    },
+    trackingToken: {
         type: String,
         unique: true,
         index: true
@@ -19,6 +30,16 @@ const deliveryOrderSchema = new mongoose.Schema({
         default: 'مركز أسوان (من صحاري لحد دراو)',
         trim: true
     },
+    requesterType: {
+        type: String,
+        enum: ['customer', 'merchant'],
+        default: 'customer'
+    },
+    serviceType: {
+        type: String,
+        enum: ['delivery', 'ride'],
+        default: 'delivery'
+    },
     merchantName: {
         type: String,
         default: '',
@@ -34,6 +55,10 @@ const deliveryOrderSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
+    pickupCoords: {
+        type: coordsSchema,
+        default: () => ({ lat: null, lng: null })
+    },
     dropoffAddress: {
         type: String,
         required: [true, 'عنوان التوصيل مطلوب'],
@@ -44,6 +69,10 @@ const deliveryOrderSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
+    dropoffCoords: {
+        type: coordsSchema,
+        default: () => ({ lat: null, lng: null })
+    },
     customerName: {
         type: String,
         default: '',
@@ -52,12 +81,42 @@ const deliveryOrderSchema = new mongoose.Schema({
     customerPhone: {
         type: String,
         required: [true, 'رقم موبايل العميل مطلوب'],
-        trim: true
+        trim: true,
+        index: true
     },
     notes: {
         type: String,
         default: '',
         trim: true
+    },
+    // المسافة والتسعير الذكي والـ Boost
+    distanceKm: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+    minDeliveryFee: {
+        type: Number,
+        default: 35,
+        min: 0
+    },
+    surchargeAmount: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+    surchargeZoneName: {
+        type: String,
+        default: ''
+    },
+    boostCount: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+    lastBoostAt: {
+        type: Date,
+        default: null
     },
     // فصل الفلوس بدقة (جاهز للربط بالمطاعم والصيدليات لاحقاً)
     orderAmount: {
@@ -105,8 +164,11 @@ deliveryOrderSchema.pre('save', function () {
         const tsPart = String(Date.now()).slice(-3);
         this.orderCode = `RD-${tsPart}${rand}`;
     }
+    if (!this.trackingToken) {
+        this.trackingToken = crypto.randomBytes(8).toString('hex');
+    }
 });
 
-deliveryOrderSchema.index({ city: 1, status: 1, createdAt: -1 });
+deliveryOrderSchema.index({ city: 1, status: 1, boostCount: -1, createdAt: -1 });
 
 export default mongoose.model('DeliveryOrder', deliveryOrderSchema);

@@ -4,6 +4,10 @@ import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 import { authRateLimiter } from '../../middlewares/security.js';
 import { protectRider } from './riderAuthMiddleware.js';
 import {
+    publicEstimateFare,
+    publicCreateOrder,
+    publicTrackOrder,
+    publicBoostOrder,
     registerRider,
     loginRider,
     getRiderProfile,
@@ -17,10 +21,17 @@ import {
     adminUpdateRiderStatus,
     adminCreateOrder,
     adminCancelOrder,
+    adminToggleBlockPhone,
     adminUpdateConfig
 } from './ridersController.js';
 
 const router = express.Router();
+
+// مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
+router.post('/public/estimate', publicEstimateFare);
+router.post('/public/orders', authRateLimiter, publicCreateOrder);
+router.get('/public/orders/:trackingToken', publicTrackOrder);
+router.patch('/public/orders/:trackingToken/boost', publicBoostOrder);
 
 // مسارات الطيّار العامة (تسجيل ودخول)
 router.post('/register', authRateLimiter, registerRider);
@@ -41,6 +52,7 @@ router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
 router.post('/admin/orders', protect, requireSuperAdmin, adminCreateOrder);
 router.patch('/admin/orders/:orderId/cancel', protect, requireSuperAdmin, adminCancelOrder);
+router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockPhone);
 router.patch('/admin/config', protect, requireSuperAdmin, adminUpdateConfig);
 
 export default router;

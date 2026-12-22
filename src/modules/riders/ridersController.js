@@ -6,6 +6,101 @@ import DeliveryOrder from './models/DeliveryOrder.js';
 import RidersConfig from './models/RidersConfig.js';
 
 const normalizePhone = (raw) => String(raw || '').replace(/[\s\-()]/g, '').trim();
+const isValidEgyptianMobile = (phone) => /^01[0125]\d{8}$/.test(phone);
+
+const haversineKm = (lat1, lng1, lat2, lng2) => {
+    const toRad = (v) => (v * Math.PI) / 180;
+    const R = 6371;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const calculateRouteDistanceKm = async (pickupCoords, dropoffCoords) => {
+    const hasCoords =
+        pickupCoords &&
+        dropoffCoords &&
+        Number.isFinite(Number(pickupCoords.lat)) &&
+        Number.isFinite(Number(pickupCoords.lng)) &&
+        Number.isFinite(Number(dropoffCoords.lat)) &&
+        Number.isFinite(Number(dropoffCoords.lng));
+
+    if (!hasCoords) return { distanceKm: 0, source: 'none' };
+
+    const pLat = Number(pickupCoords.lat);
+    const pLng = Number(pickupCoords.lng);
+    const dLat = Number(dropoffCoords.lat);
+    const dLng = Number(dropoffCoords.lng);
+
+    // 1) Try OSRM free routing API with short timeout
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const url = `https://router.project-osrm.org/route/v1/driving/${pLng},${pLat};${dLng},${dLat}?overview=false`;
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (res.ok) {
+            const data = await res.json();
+            const meters = data?.routes?.[0]?.distance;
+            if (Number.isFinite(meters) && meters >= 0) {
+                return { distanceKm: Math.round((meters / 1000) * 10) / 10, source: 'osrm' };
+            }
+        }
+    } catch {
+        // Fallback to Haversine below
+    }
+
+    // 2) Fallback: Haversine × 1.25 (road factor)
+    const straight = haversineKm(pLat, pLng, dLat, dLng);
+    return { distanceKm: Math.round(straight * 1.25 * 10) / 10, source: 'fallback' };
+};
+
+const roundUpToStep = (val, step = 5) => {
+    const s = Math.max(1, Number(step) || 5);
+    return Math.ceil(val / s) * s;
+};
+
+const computeFareEstimate = async (cfg, pickupCoords, dropoffCoords) => {
+    const { distanceKm, source } = await calculateRouteDistanceKm(pickupCoords, dropoffCoords);
+    const pricePerKm = Number(cfg.pricePerKm ?? 10);
+    const baseMin = Number(cfg.minDeliveryFee ?? 35);
+    const roundStep = Number(cfg.roundStep ?? 5);
+
+    let surchargeAmount = 0;
+    let surchargeZoneName = '';
+
+    const surcharges = Array.isArray(cfg.zoneSurcharges) ? cfg.zoneSurcharges : [];
+    const pointsToCheck = [pickupCoords, dropoffCoords].filter(
+        (pt) => pt && Number.isFinite(Number(pt.lat)) && Number.isFinite(Number(pt.lng))
+    );
+
+    for (const z of surcharges) {
+        for (const pt of pointsToCheck) {
+            const dist = haversineKm(Number(pt.lat), Number(pt.lng), Number(z.lat), Number(z.lng));
+            if (dist <= Number(z.radiusKm || 3.5) && Number(z.surcharge || 0) > surchargeAmount) {
+                surchargeAmount = Number(z.surcharge || 0);
+                surchargeZoneName = z.name || '';
+            }
+        }
+    }
+
+    const distanceFare = distanceKm > 0 ? distanceKm * pricePerKm : baseMin;
+    const rawMin = Math.max(baseMin, distanceFare) + surchargeAmount;
+    const minDeliveryFee = roundUpToStep(rawMin, roundStep);
+
+    return {
+        distanceKm,
+        distanceSource: source,
+        pricePerKm,
+        baseMinDeliveryFee: baseMin,
+        surchargeAmount,
+        surchargeZoneName,
+        minDeliveryFee
+    };
+};
 
 const getOrCreateCityConfig = async (city = 'aswan') => {
     const normalizedCity = String(city || 'aswan').toLowerCase().trim();
@@ -26,6 +121,223 @@ const signRiderToken = (rider) => {
         process.env.JWT_SECRET,
         { expiresIn: '30d' }
     );
+};
+
+// ==========================================
+// 0. مسارات العميل والمحل العامة (/public/*)
+// ==========================================
+export const publicEstimateFare = async (req, res) => {
+    try {
+        const { city = 'aswan', pickupCoords, dropoffCoords } = req.body || {};
+        const cfg = await getOrCreateCityConfig(city);
+        const estimate = await computeFareEstimate(cfg, pickupCoords, dropoffCoords);
+        return res.status(200).json({ estimate });
+    } catch (error) {
+        console.error('publicEstimateFare Error:', error);
+        return res.status(500).json({ error: 'تعذر حساب تسعيرة المشوار' });
+    }
+};
+
+export const publicCreateOrder = async (req, res) => {
+    try {
+        const {
+            city = 'aswan',
+            requesterType = 'customer',
+            serviceType = 'delivery',
+            merchantName = '',
+            pickupAddress,
+            pickupCoords,
+            dropoffAddress,
+            dropoffCoords,
+            customerName = '',
+            customerPhone,
+            notes = '',
+            orderAmount = 0,
+            deliveryFee,
+            paymentMethod = 'cash_on_delivery'
+        } = req.body || {};
+
+        const cleanPhone = normalizePhone(customerPhone);
+        if (!isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (11 رقم يبدأ بـ 010/011/012/015)' });
+        }
+        if (!pickupAddress || !dropoffAddress) {
+            return res.status(400).json({ error: 'عنوان الاستلام وعنوان التوصيل مطلوبان' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+
+        // 1) فحص قائمة حظر الأرقام الوهمية
+        if (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(cleanPhone)) {
+            return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من إنشاء طلبات جديدة. تواصل مع الإدارة.' });
+        }
+
+        // 2) منع الإغراق: الزبون العادي مسموح له بأوردر واحد نشط فقط
+        const normalizedRequester = requesterType === 'merchant' ? 'merchant' : 'customer';
+        if (normalizedRequester === 'customer') {
+            const activeCount = await DeliveryOrder.countDocuments({
+                customerPhone: cleanPhone,
+                status: { $in: ['pending', 'accepted', 'picked_up'] }
+            });
+            if (activeCount >= 1) {
+                return res.status(429).json({
+                    error: 'لديك طلب نشط بالفعل حالياً. يمكنك متابعته أو انتظار إتمامه قبل إرسال طلب جديد.'
+                });
+            }
+        }
+
+        // 3) حساب الحد الأدنى العادل على السيرفر والتحقق منه
+        const estimate = await computeFareEstimate(cfg, pickupCoords, dropoffCoords);
+        const requestedFee = Number(deliveryFee ?? estimate.minDeliveryFee);
+        if (!Number.isFinite(requestedFee) || requestedFee < estimate.minDeliveryFee) {
+            return res.status(400).json({
+                error: `الحد الأدنى لتوصيل هذا المشوار هو ${estimate.minDeliveryFee} ج.م ولا يمكن النزول عنه.`,
+                minDeliveryFee: estimate.minDeliveryFee
+            });
+        }
+        if (requestedFee > 1000) {
+            return res.status(400).json({ error: 'الحد الأقصى لأجر التوصيل هو 1000 ج.م' });
+        }
+
+        const buildMapsFromCoords = (coords) =>
+            coords && Number.isFinite(Number(coords.lat)) && Number.isFinite(Number(coords.lng))
+                ? `https://www.google.com/maps?q=${Number(coords.lat)},${Number(coords.lng)}`
+                : '';
+
+        const order = await DeliveryOrder.create({
+            city: String(city || 'aswan').toLowerCase().trim(),
+            zone: 'مركز أسوان (من صحاري لحد دراو)',
+            requesterType: normalizedRequester,
+            serviceType: serviceType === 'ride' ? 'ride' : 'delivery',
+            merchantName: String(merchantName || '').trim(),
+            pickupAddress: String(pickupAddress).trim(),
+            pickupMapsUrl: buildMapsFromCoords(pickupCoords),
+            pickupCoords: pickupCoords?.lat ? { lat: Number(pickupCoords.lat), lng: Number(pickupCoords.lng) } : { lat: null, lng: null },
+            dropoffAddress: String(dropoffAddress).trim(),
+            dropoffMapsUrl: buildMapsFromCoords(dropoffCoords),
+            dropoffCoords: dropoffCoords?.lat ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) } : { lat: null, lng: null },
+            customerName: String(customerName || '').trim(),
+            customerPhone: cleanPhone,
+            notes: String(notes || '').trim(),
+            distanceKm: estimate.distanceKm,
+            minDeliveryFee: estimate.minDeliveryFee,
+            surchargeAmount: estimate.surchargeAmount,
+            surchargeZoneName: estimate.surchargeZoneName,
+            orderAmount: Math.max(0, Number(orderAmount) || 0),
+            deliveryFee: Math.round(requestedFee),
+            platformFee: Math.max(0, Number(cfg.defaultPlatformFee || 0)),
+            paymentMethod: paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery'
+        });
+
+        return res.status(201).json({
+            orderCode: order.orderCode,
+            trackingToken: order.trackingToken,
+            status: order.status,
+            distanceKm: order.distanceKm,
+            minDeliveryFee: order.minDeliveryFee,
+            deliveryFee: order.deliveryFee
+        });
+    } catch (error) {
+        console.error('publicCreateOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال الطلب حالياً' });
+    }
+};
+
+export const publicTrackOrder = async (req, res) => {
+    try {
+        const { trackingToken } = req.params;
+        const order = await DeliveryOrder.findOne({ trackingToken })
+            .populate('riderId', 'name phone vehicleType')
+            .lean();
+
+        if (!order) {
+            return res.status(404).json({ error: 'رابط المتابعة غير صحيح أو الطلب غير موجود' });
+        }
+
+        // حماية الخصوصية: لا نعيد رقم أو عنوان العميل في المسار العام
+        return res.status(200).json({
+            order: {
+                orderCode: order.orderCode,
+                trackingToken: order.trackingToken,
+                status: order.status,
+                serviceType: order.serviceType,
+                distanceKm: order.distanceKm,
+                minDeliveryFee: order.minDeliveryFee,
+                deliveryFee: order.deliveryFee,
+                orderAmount: order.orderAmount,
+                surchargeAmount: order.surchargeAmount,
+                surchargeZoneName: order.surchargeZoneName,
+                boostCount: order.boostCount || 0,
+                lastBoostAt: order.lastBoostAt,
+                rider: order.riderId && ['accepted', 'picked_up', 'delivered'].includes(order.status)
+                    ? {
+                        name: order.riderId.name,
+                        phone: order.riderId.phone,
+                        vehicleType: order.riderId.vehicleType
+                    }
+                    : null,
+                createdAt: order.createdAt
+            }
+        });
+    } catch (error) {
+        console.error('publicTrackOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر متابعة الطلب' });
+    }
+};
+
+export const publicBoostOrder = async (req, res) => {
+    try {
+        const { trackingToken } = req.params;
+        const { newDeliveryFee } = req.body || {};
+        const targetFee = Math.round(Number(newDeliveryFee));
+
+        const existing = await DeliveryOrder.findOne({ trackingToken });
+        if (!existing) {
+            return res.status(404).json({ error: 'الطلب غير موجود' });
+        }
+        if (existing.status !== 'pending' || existing.riderId) {
+            return res.status(409).json({ error: 'لا يمكن تعديل السعر لأن طيّاراً قبل الطلب بالفعل أو تم إغلاقه' });
+        }
+        if (!Number.isFinite(targetFee) || targetFee < existing.deliveryFee + 5) {
+            return res.status(400).json({ error: `أقل زيادة مسموحة هي +5 ج.م (الحد الأدنى للزيادة الآن: ${existing.deliveryFee + 5} ج.م)` });
+        }
+        if (targetFee > 1000) {
+            return res.status(400).json({ error: 'الحد الأقصى لأجر التوصيل هو 1000 ج.م' });
+        }
+
+        // Cooldown 30 ثانية لمنع سبام الرنات
+        if (existing.lastBoostAt) {
+            const elapsedSec = (Date.now() - new Date(existing.lastBoostAt).getTime()) / 1000;
+            if (elapsedSec < 30) {
+                const waitSec = Math.ceil(30 - elapsedSec);
+                return res.status(429).json({ error: `يرجى الانتظار ${waitSec} ثانية قبل رفع السعر مرة أخرى` });
+            }
+        }
+
+        // تحديث ذري يضمن إن الأوردر لسه pending
+        const updated = await DeliveryOrder.findOneAndUpdate(
+            { trackingToken, status: 'pending', riderId: null },
+            {
+                $set: { deliveryFee: targetFee, lastBoostAt: new Date() },
+                $inc: { boostCount: 1 }
+            },
+            { new: true }
+        );
+
+        if (!updated) {
+            return res.status(409).json({ error: 'تم قبول الطلب من طيّار في نفس اللحظة!' });
+        }
+
+        return res.status(200).json({
+            message: `تم رفع أجر التوصيل إلى ${updated.deliveryFee} ج.م وإرسال تنبيه فوري للطيّارين!`,
+            deliveryFee: updated.deliveryFee,
+            boostCount: updated.boostCount,
+            lastBoostAt: updated.lastBoostAt
+        });
+    } catch (error) {
+        console.error('publicBoostOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر رفع سعر التوصيل' });
+    }
 };
 
 // ==========================================
@@ -191,7 +503,7 @@ export const getAvailableOrders = async (req, res) => {
             status: 'pending',
             riderId: null
         })
-            .sort({ createdAt: -1 })
+            .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
             .limit(30)
             .lean();
 
@@ -370,7 +682,7 @@ export const adminCreateOrder = async (req, res) => {
         }
 
         const cfg = await getOrCreateCityConfig(city);
-        const finalDeliveryFee = Number(deliveryFee ?? cfg.defaultDeliveryFee ?? 25);
+        const finalDeliveryFee = Number(deliveryFee ?? cfg.minDeliveryFee ?? 35);
         const finalPlatformFee = Number(platformFee ?? cfg.defaultPlatformFee ?? 0);
 
         const order = await DeliveryOrder.create({
@@ -384,6 +696,7 @@ export const adminCreateOrder = async (req, res) => {
             customerName: String(customerName || '').trim(),
             customerPhone: normalizePhone(customerPhone),
             notes: String(notes || '').trim(),
+            minDeliveryFee: cfg.minDeliveryFee ?? 35,
             orderAmount: Math.max(0, Number(orderAmount) || 0),
             deliveryFee: Math.max(0, finalDeliveryFee),
             platformFee: Math.max(0, finalPlatformFee),
@@ -425,6 +738,36 @@ export const adminCancelOrder = async (req, res) => {
     }
 };
 
+export const adminToggleBlockPhone = async (req, res) => {
+    try {
+        const city = String(req.body?.city || 'aswan').toLowerCase().trim();
+        const cleanPhone = normalizePhone(req.body?.phone);
+        const block = req.body?.block !== false;
+
+        if (!cleanPhone) {
+            return res.status(400).json({ error: 'رقم الموبايل مطلوب' });
+        }
+
+        const update = block
+            ? { $addToSet: { blockedPhones: cleanPhone } }
+            : { $pull: { blockedPhones: cleanPhone } };
+
+        const config = await RidersConfig.findOneAndUpdate(
+            { city },
+            update,
+            { new: true, upsert: true }
+        );
+
+        return res.status(200).json({
+            message: block ? `تم حظر الرقم ${cleanPhone} من إرسال طلبات جديدة` : `تم فك حظر الرقم ${cleanPhone}`,
+            blockedPhones: config.blockedPhones
+        });
+    } catch (error) {
+        console.error('adminToggleBlockPhone Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث قائمة الحظر' });
+    }
+};
+
 export const adminUpdateConfig = async (req, res) => {
     try {
         const city = String(req.body?.city || 'aswan').toLowerCase().trim();
@@ -437,6 +780,18 @@ export const adminUpdateConfig = async (req, res) => {
         }
         if (req.body?.defaultDeliveryFee !== undefined) {
             updates.defaultDeliveryFee = Math.max(0, Number(req.body.defaultDeliveryFee) || 0);
+        }
+        if (req.body?.pricePerKm !== undefined) {
+            updates.pricePerKm = Math.max(1, Number(req.body.pricePerKm) || 10);
+        }
+        if (req.body?.minDeliveryFee !== undefined) {
+            updates.minDeliveryFee = Math.max(5, Number(req.body.minDeliveryFee) || 35);
+        }
+        if (req.body?.roundStep !== undefined) {
+            updates.roundStep = Math.max(1, Number(req.body.roundStep) || 5);
+        }
+        if (Array.isArray(req.body?.zoneSurcharges)) {
+            updates.zoneSurcharges = req.body.zoneSurcharges;
         }
         if (typeof req.body?.allowAutoApprove === 'boolean') {
             updates.allowAutoApprove = req.body.allowAutoApprove;
