@@ -53,8 +53,15 @@ const loungeSessionSchema = new mongoose.Schema({
     charges: [chargeSchema],
     timeCost: { type: Number, default: 0 },
     ordersCost: { type: Number, default: 0 },
-    totalPrice: { type: Number, default: 0 }
+    totalPrice: { type: Number, default: 0 },
+    sessionPin: { type: String, default: null }
 }, { timestamps: true });
+
+loungeSessionSchema.pre('save', function () {
+    if (!this.sessionPin) {
+        this.sessionPin = String(Math.floor(100 + Math.random() * 900));
+    }
+});
 
 loungeSessionSchema.index({ tenantId: 1, roomId: 1 }, {
     unique: true,

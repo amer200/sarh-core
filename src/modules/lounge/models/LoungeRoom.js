@@ -1,4 +1,5 @@
 // src/modules/lounge/models/LoungeRoom.js
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 
 const loungeRoomSchema = new mongoose.Schema({
@@ -36,8 +37,18 @@ const loungeRoomSchema = new mongoose.Schema({
         ps5Multi: { type: Number, default: 50 },
         simPrice: { type: Number, default: 60 }
     },
+    qrToken: {
+        type: String,
+        index: true
+    },
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
+
+loungeRoomSchema.pre('save', function () {
+    if (!this.qrToken) {
+        this.qrToken = crypto.randomBytes(8).toString('hex');
+    }
+});
 
 loungeRoomSchema.index({ tenantId: 1, name: 1 });
 

@@ -32,11 +32,30 @@ import {
     deleteLoungeStaff
 } from './loungeController.js';
 import { syncLoungeOfflineQueue } from './loungeSyncController.js';
+import {
+    getPublicRoomMenu,
+    createPublicQrRequest,
+    getPublicQrRequestStatus,
+    ensureRoomQrToken,
+    getPendingQrRequests,
+    respondToQrRequest
+} from './qrController.js';
 import { protect, requireLoungeManager } from '../../middlewares/auth.js';
 import { pinRateLimiter } from '../../middlewares/security.js';
 
 const router = express.Router();
+
+// مسارات QR العامة للعميل داخل الغرفة/الترابيزة (بدون تسجيل دخول — محمية بـ qrToken + جلسة مفتوحة + Rate Limit)
+router.get('/public/menu/:subdomain/:qrToken', getPublicRoomMenu);
+router.post('/public/request/:subdomain/:qrToken', createPublicQrRequest);
+router.get('/public/request-status/:requestId', getPublicQrRequestStatus);
+
 router.use(protect);
+
+// مسارات QR للكاشير (توليد الكود + استقبال الطلبات المعلّقة + قبول/رفض)
+router.post('/rooms/:roomId/qr-token', ensureRoomQrToken);
+router.get('/qr-requests/pending', getPendingQrRequests);
+router.patch('/qr-requests/:id/respond', respondToQrRequest);
 
 // الغرف (عمليات الكاشير اليومية)
 router.get('/rooms', getRoomsWithActiveSessions);

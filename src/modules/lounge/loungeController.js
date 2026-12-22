@@ -1,4 +1,5 @@
 // src/modules/lounge/loungeController.js
+import crypto from 'crypto';
 import mongoose from 'mongoose';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -308,6 +309,22 @@ export const getRoomsWithActiveSessions = async (req, res) => {
             }
         }
 
+        // ضمان وجود وحفظ qrToken فعلي في MongoDB لكل غرفة قديمة أو جديدة
+        const missingQrRooms = rooms.filter((r) => !r.qrToken);
+        if (missingQrRooms.length > 0) {
+            const ops = missingQrRooms.map((r) => {
+                const tok = crypto.randomBytes(8).toString('hex');
+                r.qrToken = tok;
+                return {
+                    updateOne: {
+                        filter: { _id: r._id },
+                        update: { $set: { qrToken: tok } }
+                    }
+                };
+            });
+            await LoungeRoom.bulkWrite(ops);
+        }
+
         const activeSessions = await LoungeSession.find({
             tenantId,
             status: { $in: ['active', 'pending_void'] }
@@ -323,6 +340,7 @@ export const getRoomsWithActiveSessions = async (req, res) => {
 
             activeSessionMap[session.roomId.toString()] = {
                 sessionId: session._id,
+                sessionPin: session.sessionPin || null,
                 startTime: session.startTime,
                 consoleType: session.consoleType,
                 targetMinutes: session.targetMinutes,
