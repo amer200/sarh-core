@@ -340,6 +340,7 @@ export const getRoomsWithActiveSessions = async (req, res) => {
 
             activeSessionMap[session.roomId.toString()] = {
                 sessionId: session._id,
+                sessionPin: session.sessionPin || null,
                 startTime: session.startTime,
                 consoleType: session.consoleType,
                 targetMinutes: session.targetMinutes,

@@ -49,7 +49,7 @@ export const getPublicRoomMenu = async (req, res) => {
 
         const [activeSession, products] = await Promise.all([
             LoungeSession.findOne({ tenantId: tenant._id, roomId: room._id, status: 'active' })
-                .select('_id startTime')
+                .select('_id startTime sessionPin')
                 .lean(),
             LoungeProduct.find({ tenantId: tenant._id, isActive: true, type: 'order' })
                 .select('_id name price isCountable stock')
@@ -63,6 +63,8 @@ export const getPublicRoomMenu = async (req, res) => {
                 tenant,
                 room,
                 hasActiveSession: Boolean(activeSession),
+                activeSessionId: activeSession ? String(activeSession._id) : null,
+                requiresSessionPin: Boolean(activeSession && activeSession.sessionPin),
                 canOrderWithoutSession: room.billingMode === 'orders_only',
                 products: products.filter((p) => !p.isCountable || p.stock > 0)
             }
@@ -101,12 +103,33 @@ export const createPublicQrRequest = async (req, res) => {
             tenantId: tenant._id,
             roomId: room._id,
             status: 'active'
-        }).select('_id').lean();
+        }).select('_id sessionPin').lean();
 
         const isOrdersOnlyTable = room.billingMode === 'orders_only';
         if (!activeSession && !isOrdersOnlyTable) {
             return res.status(403).json({
                 error: 'الغرفة غير مفتوحة حالياً — اطلب من الكاشير فتح الجلسة أولاً'
+            });
+        }
+
+        if (activeSession && activeSession.sessionPin) {
+            const providedPin = String(req.body?.sessionPin || '').trim();
+            if (providedPin !== String(activeSession.sessionPin)) {
+                return res.status(403).json({
+                    error: 'كود الجلسة غير صحيح — اسأل الكاشير عن كود الـ 3 أرقام للغرفة',
+                    code: 'INVALID_SESSION_PIN'
+                });
+            }
+        }
+
+        const hasPending = await QrRequest.exists({
+            tenantId: tenant._id,
+            roomId: room._id,
+            status: 'pending'
+        });
+        if (hasPending) {
+            return res.status(429).json({
+                error: 'يوجد طلب قيد المراجعة بالفعل لهذه الغرفة — انتظر رد الكاشير'
             });
         }
 
