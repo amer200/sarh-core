@@ -15,6 +15,7 @@ import LoungeProduct from '../lounge/models/LoungeProduct.js';
 import LoungeSession from '../lounge/models/LoungeSession.js';
 import LoungeDirectOrder from '../lounge/models/LoungeDirectOrder.js';
 import LoungeRefund from '../lounge/models/LoungeRefund.js';
+import RiderSurveyResponse from '../survey/RiderSurveyResponse.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
 import jwt from 'jsonwebtoken';
 
@@ -39,7 +40,9 @@ export const getPlatformStats = async (req, res) => {
             pendingRegistrations,
             revenueAgg,
             totalAffiliates,
-            allModules
+            allModules,
+            aswanRiderSurveys,
+            aswanRiderSurveysWithPhone
         ] = await Promise.all([
             Tenant.countDocuments(),
             Tenant.countDocuments({
@@ -75,7 +78,12 @@ export const getPlatformStats = async (req, res) => {
                 }
             ]),
             Affiliate.countDocuments(),
-            AppModule.find({ isActive: true })
+            AppModule.find({ isActive: true }),
+            RiderSurveyResponse.countDocuments({ surveySlug: 'aswan-riders' }),
+            RiderSurveyResponse.countDocuments({
+                surveySlug: 'aswan-riders',
+                whatsappPhone: { $exists: true, $ne: '' }
+            })
         ]);
 
         const totalRevenue = revenueAgg[0]?.totalRevenue || 0;
@@ -97,6 +105,8 @@ export const getPlatformStats = async (req, res) => {
                 projectedMrr,
                 conversionRate,
                 totalAffiliates,
+                aswanRiderSurveys,
+                aswanRiderSurveysWithPhone,
                 availableModules: allModules,
                 systemHealth: {
                     dbConnected: mongoose.connection.readyState === 1,
