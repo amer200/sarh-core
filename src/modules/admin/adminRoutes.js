@@ -17,6 +17,7 @@ import {
     assignSalesLeadsBatch,
     getSalesLeadsSummary
 } from './adminController.js';
+import { getAswanRiderSurveys } from '../survey/surveyController.js';
 import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 
 const router = express.Router();
@@ -39,5 +40,6 @@ router.get('/demo-leads', getDemoLeads);
 router.post('/sales-leads/import', importSalesLeads);
 router.post('/sales-leads/assign', assignSalesLeadsBatch);
 router.get('/sales-leads/summary', getSalesLeadsSummary);
+router.get('/rider-surveys', getAswanRiderSurveys);
 
 export default router;
