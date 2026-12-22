@@ -4,19 +4,28 @@ import Tenant from '../../models/Tenant.js';
 import LoungeRoom from './models/LoungeRoom.js';
 import LoungeProduct from './models/LoungeProduct.js';
 import LoungeSession from './models/LoungeSession.js';
+import LoungeShift from './models/LoungeShift.js';
 import QrRequest from './models/QrRequest.js';
+import {
+    deductProductStockAtomic,
+    restoreProductStockAtomic,
+    round2
+} from './loungeController.js';
 
 const QR_COOLDOWN_MS = 60 * 1000;
 const qrRateMap = new Map();
 
-function checkQrCooldown(key) {
+function getQrCooldownRemaining(key) {
     const now = Date.now();
     const last = qrRateMap.get(key) || 0;
     if (now - last < QR_COOLDOWN_MS) {
         return Math.ceil((QR_COOLDOWN_MS - (now - last)) / 1000);
     }
-    qrRateMap.set(key, now);
     return 0;
+}
+
+function markQrCooldown(key) {
+    qrRateMap.set(key, Date.now());
 }
 
 export const getPublicRoomMenu = async (req, res) => {
@@ -54,6 +63,7 @@ export const getPublicRoomMenu = async (req, res) => {
                 tenant,
                 room,
                 hasActiveSession: Boolean(activeSession),
+                canOrderWithoutSession: room.billingMode === 'orders_only',
                 products: products.filter((p) => !p.isCountable || p.stock > 0)
             }
         });
@@ -68,8 +78,9 @@ export const createPublicQrRequest = async (req, res) => {
         const subdomain = String(req.params.subdomain || '').toLowerCase().trim();
         const qrToken = String(req.params.qrToken || '').trim();
         const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0].trim();
+        const rateKey = `${qrToken}:${ip}`;
 
-        const waitSecs = checkQrCooldown(`${qrToken}:${ip}`);
+        const waitSecs = getQrCooldownRemaining(rateKey);
         if (waitSecs > 0) {
             return res.status(429).json({
                 error: `تم إرسال طلبك بالفعل — يمكنك إرسال طلب جديد بعد ${waitSecs} ثانية`
@@ -92,7 +103,8 @@ export const createPublicQrRequest = async (req, res) => {
             status: 'active'
         }).select('_id').lean();
 
-        if (!activeSession) {
+        const isOrdersOnlyTable = room.billingMode === 'orders_only';
+        if (!activeSession && !isOrdersOnlyTable) {
             return res.status(403).json({
                 error: 'الغرفة غير مفتوحة حالياً — اطلب من الكاشير فتح الجلسة أولاً'
             });
@@ -104,6 +116,10 @@ export const createPublicQrRequest = async (req, res) => {
             return res.status(400).json({ error: 'نوع الطلب غير صالح' });
         }
 
+        if (isOrdersOnlyTable && type === 'controller') {
+            return res.status(400).json({ error: 'طلب الدراع الإضافي مخصص لغرف اللعب فقط' });
+        }
+
         const cleanMsg = String(message || '').trim().slice(0, 200);
         let validatedItems = [];
 
@@ -111,25 +127,44 @@ export const createPublicQrRequest = async (req, res) => {
             if (!Array.isArray(items) || items.length === 0) {
                 return res.status(400).json({ error: 'يرجى اختيار صنف واحد على الأقل من المنيو' });
             }
-            const productIds = items.map((i) => i.productId).filter(Boolean);
+
+            // تجميع الكميات حسب الصنف لمنع التحايل بتكرار نفس productId
+            const qtyByProductId = new Map();
+            for (const item of items) {
+                const pid = String(item?.productId || '').trim();
+                if (!pid) continue;
+                const rawQty = Math.floor(Number(item?.qty) || 1);
+                if (rawQty < 1) continue;
+                qtyByProductId.set(pid, Math.min((qtyByProductId.get(pid) || 0) + rawQty, 20));
+            }
+
+            const productIds = Array.from(qtyByProductId.keys());
+            if (productIds.length === 0) {
+                return res.status(400).json({ error: 'يرجى اختيار صنف واحد على الأقل من المنيو' });
+            }
+
             const dbProducts = await LoungeProduct.find({
                 _id: { $in: productIds },
                 tenantId: tenant._id,
-                isActive: true
+                isActive: true,
+                type: 'order'
             }).lean();
             const productMap = new Map(dbProducts.map((p) => [String(p._id), p]));
 
-            for (const item of items) {
-                const prod = productMap.get(String(item.productId));
-                const qty = Math.min(Math.max(Number(item.qty) || 1, 1), 20);
-                if (prod) {
-                    validatedItems.push({
-                        productId: prod._id,
-                        name: prod.name,
-                        price: prod.price,
-                        qty
+            for (const [pid, qty] of qtyByProductId.entries()) {
+                const prod = productMap.get(pid);
+                if (!prod) continue;
+                if (prod.isCountable && Number(prod.stock || 0) < qty) {
+                    return res.status(400).json({
+                        error: `الكمية المطلوبة من (${prod.name}) غير متاحة حالياً — المتاح في التلاجة: ${Math.max(0, Number(prod.stock || 0))}`
                     });
                 }
+                validatedItems.push({
+                    productId: prod._id,
+                    name: prod.name,
+                    price: prod.price,
+                    qty
+                });
             }
             if (validatedItems.length === 0) {
                 return res.status(400).json({ error: 'الأصناف المختارة غير متاحة حالياً' });
@@ -142,12 +177,14 @@ export const createPublicQrRequest = async (req, res) => {
             tenantId: tenant._id,
             roomId: room._id,
             roomName: room.name,
-            sessionId: activeSession._id,
+            sessionId: activeSession ? activeSession._id : null,
             type,
             items: validatedItems,
             message: cleanMsg,
             status: 'pending'
         });
+
+        markQrCooldown(rateKey);
 
         return res.status(201).json({
             status: 'success',
@@ -220,13 +257,77 @@ export const respondToQrRequest = async (req, res) => {
         }
 
         if (action === 'accept' && qrReq.type === 'order' && qrReq.items.length > 0) {
-            const session = await LoungeSession.findOne({
+            let session = await LoungeSession.findOne({
                 tenantId,
                 roomId: qrReq.roomId,
                 status: 'active'
             });
+            let createdAutoSession = false;
 
-            if (session) {
+            if (!session) {
+                const room = await LoungeRoom.findOne({
+                    _id: qrReq.roomId,
+                    tenantId,
+                    isActive: true
+                }).lean();
+
+                if (!room || room.billingMode !== 'orders_only') {
+                    return res.status(409).json({
+                        error: 'الغرفة غير مفتوحة حالياً — افتح الجلسة أولاً أو ارفض الطلب'
+                    });
+                }
+
+                const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' }).lean();
+                if (!activeShift) {
+                    return res.status(400).json({
+                        error: 'يجب فتح وردية صالة أولاً قبل قبول طلبات الترابيزات'
+                    });
+                }
+
+                const now = new Date();
+                session = await LoungeSession.create({
+                    tenantId,
+                    roomId: room._id,
+                    shiftId: activeShift._id,
+                    startTime: now,
+                    status: 'active',
+                    consoleType: 'PS4',
+                    targetMinutes: 0,
+                    intervals: [{
+                        playMode: 'single',
+                        startTime: now,
+                        endTime: null
+                    }],
+                    charges: [],
+                    timeCost: 0,
+                    ordersCost: 0,
+                    totalPrice: 0
+                });
+                createdAutoSession = true;
+                qrReq.sessionId = session._id;
+            }
+
+            // خصم ذري صارم للمخزون مع Rollback كامل لو أي صنف نفد قبل التسجيل في الفاتورة
+            const deductedItems = [];
+            try {
+                for (const item of qrReq.items) {
+                    if (item.productId) {
+                        const stockResult = await deductProductStockAtomic(item.productId, tenantId, item.qty);
+                        if (stockResult.error) {
+                            for (const d of deductedItems) {
+                                await restoreProductStockAtomic(d.productId, tenantId, d.qty);
+                            }
+                            if (createdAutoSession) {
+                                await LoungeSession.deleteOne({ _id: session._id }).catch(() => {});
+                            }
+                            return res.status(409).json({ error: stockResult.error });
+                        }
+                        if (stockResult.deducted) {
+                            deductedItems.push({ productId: item.productId, qty: item.qty });
+                        }
+                    }
+                }
+
                 let addedCost = 0;
                 for (const item of qrReq.items) {
                     session.charges.push({
@@ -237,18 +338,20 @@ export const respondToQrRequest = async (req, res) => {
                         type: 'order',
                         status: 'active'
                     });
-                    addedCost += item.price * item.qty;
-
-                    if (item.productId) {
-                        await LoungeProduct.updateOne(
-                            { _id: item.productId, tenantId, isCountable: true, stock: { $gte: item.qty } },
-                            { $inc: { stock: -item.qty } }
-                        ).catch(() => {});
-                    }
+                    addedCost += Number(item.price) * Number(item.qty || 1);
                 }
-                session.ordersCost = (session.ordersCost || 0) + addedCost;
-                session.totalPrice = (session.timeCost || 0) + session.ordersCost;
+
+                session.ordersCost = round2((session.ordersCost || 0) + addedCost);
+                session.totalPrice = round2((session.timeCost || 0) + session.ordersCost);
                 await session.save();
+            } catch (err) {
+                for (const d of deductedItems) {
+                    await restoreProductStockAtomic(d.productId, tenantId, d.qty).catch(() => {});
+                }
+                if (createdAutoSession) {
+                    await LoungeSession.deleteOne({ _id: session._id }).catch(() => {});
+                }
+                throw err;
             }
         }
 
