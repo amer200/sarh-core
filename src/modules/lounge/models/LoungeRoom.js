@@ -44,11 +44,10 @@ const loungeRoomSchema = new mongoose.Schema({
     isActive: { type: Boolean, default: true }
 }, { timestamps: true });
 
-loungeRoomSchema.pre('save', function (next) {
+loungeRoomSchema.pre('save', function () {
     if (!this.qrToken) {
         this.qrToken = crypto.randomBytes(8).toString('hex');
     }
-    next();
 });
 
 loungeRoomSchema.index({ tenantId: 1, name: 1 });
