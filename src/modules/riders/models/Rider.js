@@ -27,7 +27,7 @@ const riderSchema = new mongoose.Schema({
     },
     zone: {
         type: String,
-        default: '',
+        default: 'مركز أسوان (من صحاري لحد دراو)',
         trim: true
     },
     vehicleType: {

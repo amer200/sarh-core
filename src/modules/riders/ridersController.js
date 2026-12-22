@@ -33,7 +33,7 @@ const signRiderToken = (rider) => {
 // ==========================================
 export const registerRider = async (req, res) => {
     try {
-        const { name, phone, pin, city = 'aswan', zone = '', vehicleType = 'motorcycle' } = req.body || {};
+        const { name, phone, pin, city = 'aswan', zone = 'مركز أسوان (من صحاري لحد دراو)', vehicleType = 'motorcycle' } = req.body || {};
         const cleanPhone = normalizePhone(phone);
         const cleanPin = String(pin || '').trim();
 
@@ -58,7 +58,7 @@ export const registerRider = async (req, res) => {
             phone: cleanPhone,
             pinHash,
             city: String(city || 'aswan').toLowerCase().trim(),
-            zone: String(zone || '').trim(),
+            zone: String(zone || 'مركز أسوان (من صحاري لحد دراو)').trim(),
             vehicleType,
             status: initialStatus
         });
@@ -350,7 +350,7 @@ export const adminCreateOrder = async (req, res) => {
     try {
         const {
             city = 'aswan',
-            zone = '',
+            zone = 'مركز أسوان (من صحاري لحد دراو)',
             merchantName = '',
             pickupAddress,
             pickupMapsUrl = '',
@@ -375,7 +375,7 @@ export const adminCreateOrder = async (req, res) => {
 
         const order = await DeliveryOrder.create({
             city: String(city || 'aswan').toLowerCase().trim(),
-            zone: String(zone || '').trim(),
+            zone: String(zone || 'مركز أسوان (من صحاري لحد دراو)').trim(),
             merchantName: String(merchantName || '').trim(),
             pickupAddress: String(pickupAddress).trim(),
             pickupMapsUrl: String(pickupMapsUrl || '').trim(),
