@@ -45,7 +45,7 @@ const calculateRouteDistanceKm = async (pickupCoords, dropoffCoords) => {
     // 1) Try OSRM free routing API with short timeout
     try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
+        const timer = setTimeout(() => controller.abort(), 1500);
         const url = `https://router.project-osrm.org/route/v1/driving/${pLng},${pLat};${dLng},${dLat}?overview=false`;
         const res = await fetch(url, { signal: controller.signal });
         clearTimeout(timer);
@@ -915,6 +915,7 @@ export const getAvailableOrders = async (req, res) => {
             status: 'pending',
             riderId: null
         })
+            .select('orderCode merchantName pickupAddress dropoffAddress orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt')
             .populate('customerId', 'ratingAvg ratingCount')
             .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
             .limit(30)
