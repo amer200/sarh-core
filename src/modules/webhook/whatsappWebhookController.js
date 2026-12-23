@@ -156,7 +156,7 @@ export const handleWhatsAppWebhook = async (req, res) => {
                             continue;
                         }
 
-                        if (goSession.phone !== senderPhone) {
+                        if (normalizePhone(goSession.phone, 'EG') !== senderPhone) {
                             await sendWhatsAppReply(
                                 senderRaw,
                                 `يرجى إرسال كود التفعيل من نفس رقم الموبايل المسجّل في SARH Go (${goSession.phone}) لتأكيد هويتك.`
