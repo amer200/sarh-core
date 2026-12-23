@@ -7,6 +7,7 @@ import DeliveryOrder from './models/DeliveryOrder.js';
 import RidersConfig from './models/RidersConfig.js';
 import RiderDispute from './models/RiderDispute.js';
 import RiderExpense from './models/RiderExpense.js';
+import RiderOtpSession from './models/RiderOtpSession.js';
 
 const toCairoDayKey = (date = new Date()) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
@@ -149,8 +150,191 @@ const signRiderCustomerToken = (customer) => {
 };
 
 // ==========================================
-// 0-أ. حساب العميل والمحل (RiderCustomer)
+// 0-أ. حساب العميل والمحل (RiderCustomer + WhatsApp OTP)
 // ==========================================
+const getWhatsAppActivationLink = (code) => {
+    const waNumber = String(process.env.WHATSAPP_BOT_NUMBER || process.env.WHATSAPP_ACTIVATION_NUMBER || '201152306375').replace(/\D/g, '');
+    return {
+        whatsappNumber: waNumber,
+        whatsappUrl: `https://wa.me/${waNumber}?text=${encodeURIComponent(`تفعيل حسابي في SARH Go: ${code}`)}`
+    };
+};
+
+export const requestCustomerRegisterOtp = async (req, res) => {
+    try {
+        const { name, phone, pin, accountType = 'customer', city = 'aswan' } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!name || !isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'الاسم ورقم موبايل مصري صحيح (11 رقم) مطلوبان' });
+        }
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+        if (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(cleanPhone)) {
+            return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من التسجيل.' });
+        }
+
+        const existing = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (existing) {
+            return res.status(409).json({ error: 'رقم الموبايل مسجّل بالفعل — استخدم تسجيل الدخول' });
+        }
+
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const verificationCode = `GO-${Math.floor(10000 + Math.random() * 90000)}`;
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+        const session = await RiderOtpSession.create({
+            purpose: 'register',
+            phone: cleanPhone,
+            verificationCode,
+            payload: {
+                name: String(name).trim(),
+                pinHash,
+                accountType: accountType === 'merchant' ? 'merchant' : 'customer',
+                city: String(city || 'aswan').toLowerCase().trim()
+            },
+            expiresAt
+        });
+
+        const { whatsappNumber, whatsappUrl } = getWhatsAppActivationLink(verificationCode);
+        return res.status(201).json({
+            sessionId: session._id,
+            verificationCode,
+            whatsappNumber,
+            whatsappUrl,
+            expiresAt
+        });
+    } catch (error) {
+        console.error('requestCustomerRegisterOtp Error:', error);
+        return res.status(500).json({ error: 'تعذر تجهيز كود التفعيل حالياً' });
+    }
+};
+
+export const requestCustomerResetPinOtp = async (req, res) => {
+    try {
+        const { phone } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        if (!isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح' });
+        }
+
+        const customer = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (!customer) {
+            return res.status(404).json({ error: 'لا يوجد حساب مسجّل بهذا الرقم' });
+        }
+        if (customer.status === 'blocked') {
+            return res.status(403).json({ error: 'هذا الحساب محظور. تواصل مع الإدارة.' });
+        }
+
+        const verificationCode = `GO-${Math.floor(10000 + Math.random() * 90000)}`;
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+        const session = await RiderOtpSession.create({
+            purpose: 'reset_pin',
+            phone: cleanPhone,
+            verificationCode,
+            customerId: customer._id,
+            expiresAt
+        });
+
+        const { whatsappNumber, whatsappUrl } = getWhatsAppActivationLink(verificationCode);
+        return res.status(201).json({
+            sessionId: session._id,
+            verificationCode,
+            whatsappNumber,
+            whatsappUrl,
+            expiresAt
+        });
+    } catch (error) {
+        console.error('requestCustomerResetPinOtp Error:', error);
+        return res.status(500).json({ error: 'تعذر تجهيز كود استعادة الـ PIN' });
+    }
+};
+
+export const getCustomerOtpStatus = async (req, res) => {
+    try {
+        const { sessionId } = req.params;
+        const session = await RiderOtpSession.findById(sessionId);
+        if (!session || session.expiresAt < new Date()) {
+            return res.status(404).json({ status: 'expired', error: 'انتهت صلاحية كود التفعيل، اطلب كوداً جديداً' });
+        }
+
+        if (session.status === 'pending') {
+            return res.status(200).json({ status: 'pending' });
+        }
+
+        if (session.purpose === 'reset_pin') {
+            return res.status(200).json({
+                status: 'verified',
+                resetToken: session.resetToken
+            });
+        }
+
+        // purpose === 'register' & verified
+        const customer = await RiderCustomer.findById(session.customerId).select('-pinHash');
+        if (!customer) {
+            return res.status(404).json({ status: 'expired', error: 'تعذر العثور على الحساب' });
+        }
+
+        if (session.status !== 'completed') {
+            session.status = 'completed';
+            await session.save();
+        }
+
+        return res.status(200).json({
+            status: 'verified',
+            token: signRiderCustomerToken(customer),
+            customer
+        });
+    } catch (error) {
+        console.error('getCustomerOtpStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر فحص حالة التفعيل' });
+    }
+};
+
+export const confirmCustomerResetPin = async (req, res) => {
+    try {
+        const { sessionId, resetToken, newPin } = req.body || {};
+        const cleanPin = String(newPin || '').trim();
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري الجديد (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const session = await RiderOtpSession.findOne({
+            _id: sessionId,
+            purpose: 'reset_pin',
+            status: 'verified',
+            resetToken
+        });
+        if (!session || session.expiresAt < new Date()) {
+            return res.status(400).json({ error: 'انتهت صلاحية جلسة استعادة الـ PIN' });
+        }
+
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const customer = await RiderCustomer.findByIdAndUpdate(
+            session.customerId,
+            { $set: { pinHash, lastLoginAt: new Date() } },
+            { new: true }
+        ).select('-pinHash');
+
+        session.status = 'completed';
+        await session.save();
+
+        return res.status(200).json({
+            message: 'تم تغيير الرقم السري (PIN) بنجاح!',
+            token: signRiderCustomerToken(customer),
+            customer
+        });
+    } catch (error) {
+        console.error('confirmCustomerResetPin Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث الرقم السري' });
+    }
+};
+
 export const registerRiderCustomer = async (req, res) => {
     try {
         const { name, phone, pin, accountType = 'customer', city = 'aswan' } = req.body || {};

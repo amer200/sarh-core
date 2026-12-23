@@ -4,6 +4,10 @@ import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 import { authRateLimiter } from '../../middlewares/security.js';
 import { protectRider, protectRiderCustomer, optionalRiderCustomer } from './riderAuthMiddleware.js';
 import {
+    requestCustomerRegisterOtp,
+    requestCustomerResetPinOtp,
+    getCustomerOtpStatus,
+    confirmCustomerResetPin,
     registerRiderCustomer,
     loginRiderCustomer,
     getRiderCustomerProfile,
@@ -43,7 +47,11 @@ import {
 
 const router = express.Router();
 
-// مسارات حساب العميل والمحل (RiderCustomer)
+// مسارات حساب العميل والمحل (RiderCustomer + WhatsApp OTP)
+router.post('/customer/register/request-otp', authRateLimiter, requestCustomerRegisterOtp);
+router.post('/customer/reset-pin/request-otp', authRateLimiter, requestCustomerResetPinOtp);
+router.get('/customer/otp/status/:sessionId', getCustomerOtpStatus);
+router.post('/customer/reset-pin/confirm', authRateLimiter, confirmCustomerResetPin);
 router.post('/customer/register', authRateLimiter, registerRiderCustomer);
 router.post('/customer/login', authRateLimiter, loginRiderCustomer);
 router.get('/customer/me', protectRiderCustomer, getRiderCustomerProfile);
