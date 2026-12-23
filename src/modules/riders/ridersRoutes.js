@@ -1,0 +1,100 @@
+// src/modules/riders/ridersRoutes.js
+import express from 'express';
+import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
+import { authRateLimiter } from '../../middlewares/security.js';
+import { protectRider, protectRiderCustomer, optionalRiderCustomer } from './riderAuthMiddleware.js';
+import {
+    requestCustomerRegisterOtp,
+    requestCustomerResetPinOtp,
+    getCustomerOtpStatus,
+    confirmCustomerResetPin,
+    registerRiderCustomer,
+    loginRiderCustomer,
+    getRiderCustomerProfile,
+    addCustomerAddress,
+    deleteCustomerAddress,
+    getCustomerOrders,
+    cancelCustomerOrder,
+    customerCreateDispute,
+    customerRateRider,
+    publicEstimateFare,
+    publicCreateOrder,
+    publicTrackOrder,
+    publicBoostOrder,
+    registerRider,
+    loginRider,
+    getRiderProfile,
+    toggleRiderOnline,
+    updateFcmToken,
+    getRiderWallet,
+    addRiderExpense,
+    deleteRiderExpense,
+    riderCreateDispute,
+    getAvailableOrders,
+    getMyOrders,
+    claimOrder,
+    updateOrderStatus,
+    riderRateCustomer,
+    adminGetOverview,
+    adminUpdateRiderStatus,
+    adminUpdateCustomerStatus,
+    adminResolveDispute,
+    adminCreateOrder,
+    adminCancelOrder,
+    adminToggleBlockPhone,
+    adminUpdateConfig
+} from './ridersController.js';
+
+const router = express.Router();
+
+// مسارات حساب العميل والمحل (RiderCustomer + WhatsApp OTP)
+router.post('/customer/register/request-otp', authRateLimiter, requestCustomerRegisterOtp);
+router.post('/customer/reset-pin/request-otp', authRateLimiter, requestCustomerResetPinOtp);
+router.get('/customer/otp/status/:sessionId', getCustomerOtpStatus);
+router.post('/customer/reset-pin/confirm', authRateLimiter, confirmCustomerResetPin);
+router.post('/customer/register', authRateLimiter, registerRiderCustomer);
+router.post('/customer/login', authRateLimiter, loginRiderCustomer);
+router.get('/customer/me', protectRiderCustomer, getRiderCustomerProfile);
+router.post('/customer/addresses', protectRiderCustomer, addCustomerAddress);
+router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAddress);
+router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
+router.patch('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
+router.post('/customer/disputes', protectRiderCustomer, customerCreateDispute);
+router.post('/customer/orders/:orderId/rate', protectRiderCustomer, customerRateRider);
+
+// مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
+router.post('/public/estimate', publicEstimateFare);
+router.post('/public/orders', authRateLimiter, optionalRiderCustomer, publicCreateOrder);
+router.get('/public/orders/:trackingToken', publicTrackOrder);
+router.patch('/public/orders/:trackingToken/boost', publicBoostOrder);
+
+// مسارات الطيّار العامة (تسجيل ودخول)
+router.post('/register', authRateLimiter, registerRider);
+router.post('/login', authRateLimiter, loginRider);
+
+// مسارات الطيّار المحمية بـ JWT
+router.get('/me', protectRider, getRiderProfile);
+router.patch('/me/online', protectRider, toggleRiderOnline);
+router.patch('/me/fcm-token', protectRider, updateFcmToken);
+router.get('/me/wallet', protectRider, getRiderWallet);
+router.post('/me/expenses', protectRider, addRiderExpense);
+router.delete('/me/expenses/:expenseId', protectRider, deleteRiderExpense);
+router.post('/disputes', protectRider, riderCreateDispute);
+
+router.get('/orders/available', protectRider, getAvailableOrders);
+router.get('/orders/mine', protectRider, getMyOrders);
+router.post('/orders/:orderId/claim', protectRider, claimOrder);
+router.patch('/orders/:orderId/status', protectRider, updateOrderStatus);
+router.post('/orders/:orderId/rate-customer', protectRider, riderRateCustomer);
+
+// مسارات لوحة الإدارة والتوزيع (Super Admin)
+router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
+router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
+router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, adminUpdateCustomerStatus);
+router.patch('/admin/disputes/:disputeId/resolve', protect, requireSuperAdmin, adminResolveDispute);
+router.post('/admin/orders', protect, requireSuperAdmin, adminCreateOrder);
+router.patch('/admin/orders/:orderId/cancel', protect, requireSuperAdmin, adminCancelOrder);
+router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockPhone);
+router.patch('/admin/config', protect, requireSuperAdmin, adminUpdateConfig);
+
+export default router;

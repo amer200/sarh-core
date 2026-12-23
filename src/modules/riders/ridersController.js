@@ -1,0 +1,1614 @@
+// src/modules/riders/ridersController.js
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import Rider from './models/Rider.js';
+import RiderCustomer from './models/RiderCustomer.js';
+import DeliveryOrder from './models/DeliveryOrder.js';
+import RidersConfig from './models/RidersConfig.js';
+import RiderDispute from './models/RiderDispute.js';
+import RiderExpense from './models/RiderExpense.js';
+import RiderOtpSession from './models/RiderOtpSession.js';
+
+const toCairoDayKey = (date = new Date()) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
+
+const normalizePhone = (raw) => String(raw || '').replace(/[\s\-()]/g, '').trim();
+const isValidEgyptianMobile = (phone) => /^01[0125]\d{8}$/.test(phone);
+
+const haversineKm = (lat1, lng1, lat2, lng2) => {
+    const toRad = (v) => (v * Math.PI) / 180;
+    const R = 6371;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const calculateRouteDistanceKm = async (pickupCoords, dropoffCoords) => {
+    const hasCoords =
+        pickupCoords &&
+        dropoffCoords &&
+        Number.isFinite(Number(pickupCoords.lat)) &&
+        Number.isFinite(Number(pickupCoords.lng)) &&
+        Number.isFinite(Number(dropoffCoords.lat)) &&
+        Number.isFinite(Number(dropoffCoords.lng));
+
+    if (!hasCoords) return { distanceKm: 0, source: 'none' };
+
+    const pLat = Number(pickupCoords.lat);
+    const pLng = Number(pickupCoords.lng);
+    const dLat = Number(dropoffCoords.lat);
+    const dLng = Number(dropoffCoords.lng);
+
+    // 1) Try OSRM free routing API with short timeout
+    try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        const url = `https://router.project-osrm.org/route/v1/driving/${pLng},${pLat};${dLng},${dLat}?overview=false`;
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (res.ok) {
+            const data = await res.json();
+            const meters = data?.routes?.[0]?.distance;
+            if (Number.isFinite(meters) && meters >= 0) {
+                return { distanceKm: Math.round((meters / 1000) * 10) / 10, source: 'osrm' };
+            }
+        }
+    } catch {
+        // Fallback to Haversine below
+    }
+
+    // 2) Fallback: Haversine × 1.25 (road factor)
+    const straight = haversineKm(pLat, pLng, dLat, dLng);
+    return { distanceKm: Math.round(straight * 1.25 * 10) / 10, source: 'fallback' };
+};
+
+const roundUpToStep = (val, step = 5) => {
+    const s = Math.max(1, Number(step) || 5);
+    return Math.ceil(val / s) * s;
+};
+
+const computeFareEstimate = async (cfg, pickupCoords, dropoffCoords) => {
+    const { distanceKm, source } = await calculateRouteDistanceKm(pickupCoords, dropoffCoords);
+    const pricePerKm = Number(cfg.pricePerKm ?? 10);
+    const baseMin = Number(cfg.minDeliveryFee ?? 35);
+    const roundStep = Number(cfg.roundStep ?? 5);
+
+    let surchargeAmount = 0;
+    let surchargeZoneName = '';
+
+    const surcharges = Array.isArray(cfg.zoneSurcharges) ? cfg.zoneSurcharges : [];
+    const pointsToCheck = [pickupCoords, dropoffCoords].filter(
+        (pt) => pt && Number.isFinite(Number(pt.lat)) && Number.isFinite(Number(pt.lng))
+    );
+
+    for (const z of surcharges) {
+        for (const pt of pointsToCheck) {
+            const dist = haversineKm(Number(pt.lat), Number(pt.lng), Number(z.lat), Number(z.lng));
+            if (dist <= Number(z.radiusKm || 3.5) && Number(z.surcharge || 0) > surchargeAmount) {
+                surchargeAmount = Number(z.surcharge || 0);
+                surchargeZoneName = z.name || '';
+            }
+        }
+    }
+
+    const distanceFare = distanceKm > 0 ? distanceKm * pricePerKm : baseMin;
+    const rawMin = Math.max(baseMin, distanceFare) + surchargeAmount;
+    const minDeliveryFee = roundUpToStep(rawMin, roundStep);
+
+    return {
+        distanceKm,
+        distanceSource: source,
+        pricePerKm,
+        baseMinDeliveryFee: baseMin,
+        surchargeAmount,
+        surchargeZoneName,
+        minDeliveryFee
+    };
+};
+
+const getOrCreateCityConfig = async (city = 'aswan') => {
+    const normalizedCity = String(city || 'aswan').toLowerCase().trim();
+    let cfg = await RidersConfig.findOne({ city: normalizedCity });
+    if (!cfg) {
+        cfg = await RidersConfig.create({ city: normalizedCity });
+    } else if (
+        normalizedCity === 'aswan' &&
+        Array.isArray(cfg.zoneSurcharges) &&
+        cfg.zoneSurcharges.some((z) => z.name === 'صحاري' && Number(z.surcharge) === 30)
+    ) {
+        cfg.zoneSurcharges = cfg.zoneSurcharges.filter((z) => !(z.name === 'صحاري' && Number(z.surcharge) === 30));
+        await cfg.save();
+    }
+    return cfg;
+};
+
+const signRiderToken = (rider) => {
+    return jwt.sign(
+        {
+            type: 'RIDER',
+            riderId: String(rider._id),
+            city: rider.city
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '30d' }
+    );
+};
+
+const signRiderCustomerToken = (customer) => {
+    return jwt.sign(
+        {
+            type: 'RIDER_CUSTOMER',
+            customerId: String(customer._id),
+            city: customer.city
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '60d' }
+    );
+};
+
+// ==========================================
+// 0-أ. حساب العميل والمحل (RiderCustomer + WhatsApp OTP)
+// ==========================================
+const getWhatsAppActivationLink = (code) => {
+    const waNumber = String(process.env.WHATSAPP_BOT_NUMBER || process.env.WHATSAPP_ACTIVATION_NUMBER || '201152306375').replace(/\D/g, '');
+    return {
+        whatsappNumber: waNumber,
+        whatsappUrl: `https://wa.me/${waNumber}?text=${encodeURIComponent(`تفعيل حسابي في SARH Go: ${code}`)}`
+    };
+};
+
+export const requestCustomerRegisterOtp = async (req, res) => {
+    try {
+        const { name, phone, pin, accountType = 'customer', city = 'aswan' } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!name || !isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'الاسم ورقم موبايل مصري صحيح (11 رقم) مطلوبان' });
+        }
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+        if (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(cleanPhone)) {
+            return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من التسجيل.' });
+        }
+
+        const existing = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (existing) {
+            return res.status(409).json({ error: 'رقم الموبايل مسجّل بالفعل — استخدم تسجيل الدخول' });
+        }
+
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const verificationCode = `GO-${Math.floor(10000 + Math.random() * 90000)}`;
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+        const session = await RiderOtpSession.create({
+            purpose: 'register',
+            phone: cleanPhone,
+            verificationCode,
+            payload: {
+                name: String(name).trim(),
+                pinHash,
+                accountType: accountType === 'merchant' ? 'merchant' : 'customer',
+                city: String(city || 'aswan').toLowerCase().trim()
+            },
+            expiresAt
+        });
+
+        const { whatsappNumber, whatsappUrl } = getWhatsAppActivationLink(verificationCode);
+        return res.status(201).json({
+            sessionId: session._id,
+            verificationCode,
+            whatsappNumber,
+            whatsappUrl,
+            expiresAt
+        });
+    } catch (error) {
+        console.error('requestCustomerRegisterOtp Error:', error);
+        return res.status(500).json({ error: 'تعذر تجهيز كود التفعيل حالياً' });
+    }
+};
+
+export const requestCustomerResetPinOtp = async (req, res) => {
+    try {
+        const { phone } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        if (!isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح' });
+        }
+
+        const customer = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (!customer) {
+            return res.status(404).json({ error: 'لا يوجد حساب مسجّل بهذا الرقم' });
+        }
+        if (customer.status === 'blocked') {
+            return res.status(403).json({ error: 'هذا الحساب محظور. تواصل مع الإدارة.' });
+        }
+
+        const verificationCode = `GO-${Math.floor(10000 + Math.random() * 90000)}`;
+        const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+        const session = await RiderOtpSession.create({
+            purpose: 'reset_pin',
+            phone: cleanPhone,
+            verificationCode,
+            customerId: customer._id,
+            expiresAt
+        });
+
+        const { whatsappNumber, whatsappUrl } = getWhatsAppActivationLink(verificationCode);
+        return res.status(201).json({
+            sessionId: session._id,
+            verificationCode,
+            whatsappNumber,
+            whatsappUrl,
+            expiresAt
+        });
+    } catch (error) {
+        console.error('requestCustomerResetPinOtp Error:', error);
+        return res.status(500).json({ error: 'تعذر تجهيز كود استعادة الـ PIN' });
+    }
+};
+
+export const getCustomerOtpStatus = async (req, res) => {
+    try {
+        const { sessionId } = req.params;
+        const session = await RiderOtpSession.findById(sessionId);
+        if (!session || session.expiresAt < new Date()) {
+            return res.status(404).json({ status: 'expired', error: 'انتهت صلاحية كود التفعيل، اطلب كوداً جديداً' });
+        }
+
+        if (session.status === 'pending') {
+            return res.status(200).json({ status: 'pending' });
+        }
+
+        if (session.purpose === 'reset_pin') {
+            return res.status(200).json({
+                status: 'verified',
+                resetToken: session.resetToken
+            });
+        }
+
+        // purpose === 'register' & verified
+        const customer = await RiderCustomer.findById(session.customerId).select('-pinHash');
+        if (!customer) {
+            return res.status(404).json({ status: 'expired', error: 'تعذر العثور على الحساب' });
+        }
+
+        if (session.status !== 'completed') {
+            session.status = 'completed';
+            await session.save();
+        }
+
+        return res.status(200).json({
+            status: 'verified',
+            token: signRiderCustomerToken(customer),
+            customer
+        });
+    } catch (error) {
+        console.error('getCustomerOtpStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر فحص حالة التفعيل' });
+    }
+};
+
+export const confirmCustomerResetPin = async (req, res) => {
+    try {
+        const { sessionId, resetToken, newPin } = req.body || {};
+        const cleanPin = String(newPin || '').trim();
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري الجديد (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const session = await RiderOtpSession.findOne({
+            _id: sessionId,
+            purpose: 'reset_pin',
+            status: 'verified',
+            resetToken
+        });
+        if (!session || session.expiresAt < new Date()) {
+            return res.status(400).json({ error: 'انتهت صلاحية جلسة استعادة الـ PIN' });
+        }
+
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const customer = await RiderCustomer.findByIdAndUpdate(
+            session.customerId,
+            { $set: { pinHash, lastLoginAt: new Date() } },
+            { new: true }
+        ).select('-pinHash');
+
+        session.status = 'completed';
+        await session.save();
+
+        return res.status(200).json({
+            message: 'تم تغيير الرقم السري (PIN) بنجاح!',
+            token: signRiderCustomerToken(customer),
+            customer
+        });
+    } catch (error) {
+        console.error('confirmCustomerResetPin Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث الرقم السري' });
+    }
+};
+
+export const registerRiderCustomer = async (req, res) => {
+    try {
+        const { name, phone, pin, accountType = 'customer', city = 'aswan' } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!name || !isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'الاسم ورقم موبايل مصري صحيح (11 رقم) مطلوبان' });
+        }
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+        if (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(cleanPhone)) {
+            return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من التسجيل.' });
+        }
+
+        const existing = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (existing) {
+            return res.status(409).json({ error: 'رقم الموبايل مسجّل بالفعل — استخدم تسجيل الدخول' });
+        }
+
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const customer = await RiderCustomer.create({
+            name: String(name).trim(),
+            phone: cleanPhone,
+            pinHash,
+            accountType: accountType === 'merchant' ? 'merchant' : 'customer',
+            city: String(city || 'aswan').toLowerCase().trim(),
+            lastLoginAt: new Date()
+        });
+
+        const token = signRiderCustomerToken(customer);
+        return res.status(201).json({
+            token,
+            customer: {
+                _id: customer._id,
+                name: customer.name,
+                phone: customer.phone,
+                accountType: customer.accountType,
+                savedAddresses: customer.savedAddresses,
+                status: customer.status
+            }
+        });
+    } catch (error) {
+        console.error('registerRiderCustomer Error:', error);
+        return res.status(500).json({ error: 'تعذر إنشاء الحساب حالياً' });
+    }
+};
+
+export const loginRiderCustomer = async (req, res) => {
+    try {
+        const { phone, pin } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!cleanPhone || !cleanPin) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم الموبايل والرقم السري (PIN)' });
+        }
+
+        const customer = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (!customer) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الرقم السري غير صحيح' });
+        }
+
+        const valid = await bcrypt.compare(cleanPin, customer.pinHash);
+        if (!valid) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الرقم السري غير صحيح' });
+        }
+
+        if (customer.status === 'blocked') {
+            return res.status(403).json({ error: 'تم حظر هذا الحساب. يرجى التواصل مع الإدارة.' });
+        }
+
+        customer.lastLoginAt = new Date();
+        await customer.save();
+
+        const token = signRiderCustomerToken(customer);
+        return res.status(200).json({
+            token,
+            customer: {
+                _id: customer._id,
+                name: customer.name,
+                phone: customer.phone,
+                accountType: customer.accountType,
+                savedAddresses: customer.savedAddresses,
+                status: customer.status
+            }
+        });
+    } catch (error) {
+        console.error('loginRiderCustomer Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل الدخول حالياً' });
+    }
+};
+
+export const getRiderCustomerProfile = async (req, res) => {
+    return res.status(200).json({ customer: req.riderCustomer });
+};
+
+export const addCustomerAddress = async (req, res) => {
+    try {
+        const { label, address, coords } = req.body || {};
+        if (!label || !address) {
+            return res.status(400).json({ error: 'اسم العنوان والتفاصيل مطلوبان' });
+        }
+
+        const customer = await RiderCustomer.findByIdAndUpdate(
+            req.riderCustomer._id,
+            {
+                $push: {
+                    savedAddresses: {
+                        label: String(label).trim(),
+                        address: String(address).trim(),
+                        coords: coords?.lat ? { lat: Number(coords.lat), lng: Number(coords.lng) } : { lat: null, lng: null }
+                    }
+                }
+            },
+            { new: true }
+        ).select('-pinHash');
+
+        return res.status(200).json({ savedAddresses: customer.savedAddresses });
+    } catch (error) {
+        console.error('addCustomerAddress Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ العنوان' });
+    }
+};
+
+export const deleteCustomerAddress = async (req, res) => {
+    try {
+        const idx = Number(req.params.idx);
+        const customer = await RiderCustomer.findById(req.riderCustomer._id);
+        if (!customer || !Number.isInteger(idx) || idx < 0 || idx >= customer.savedAddresses.length) {
+            return res.status(400).json({ error: 'العنوان غير موجود' });
+        }
+        customer.savedAddresses.splice(idx, 1);
+        await customer.save();
+        return res.status(200).json({ savedAddresses: customer.savedAddresses });
+    } catch (error) {
+        console.error('deleteCustomerAddress Error:', error);
+        return res.status(500).json({ error: 'تعذر حذف العنوان' });
+    }
+};
+
+export const getCustomerOrders = async (req, res) => {
+    try {
+        const orders = await DeliveryOrder.find({
+            $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
+        })
+            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
+            .sort({ createdAt: -1 })
+            .limit(40)
+            .lean();
+
+        return res.status(200).json({ orders });
+    } catch (error) {
+        console.error('getCustomerOrders Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل طلباتك' });
+    }
+};
+
+export const cancelCustomerOrder = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const cancelled = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+                status: 'pending',
+                riderId: null
+            },
+            {
+                $set: {
+                    status: 'cancelled',
+                    cancelledAt: new Date(),
+                    cancelReason: 'تم الإلغاء من العميل قبل قبول الطيّار'
+                }
+            },
+            { new: true }
+        );
+
+        if (!cancelled) {
+            return res.status(409).json({ error: 'لا يمكن إلغاء الطلب لأنه تم قبوله من طيّار بالفعل أو لم يعد متاحاً' });
+        }
+
+        return res.status(200).json({ order: cancelled });
+    } catch (error) {
+        console.error('cancelCustomerOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إلغاء الطلب' });
+    }
+};
+
+// ==========================================
+// 0. مسارات العميل والمحل العامة (/public/*)
+// ==========================================
+export const publicEstimateFare = async (req, res) => {
+    try {
+        const { city = 'aswan', pickupCoords, dropoffCoords } = req.body || {};
+        const cfg = await getOrCreateCityConfig(city);
+        const estimate = await computeFareEstimate(cfg, pickupCoords, dropoffCoords);
+        return res.status(200).json({ estimate });
+    } catch (error) {
+        console.error('publicEstimateFare Error:', error);
+        return res.status(500).json({ error: 'تعذر حساب تسعيرة المشوار' });
+    }
+};
+
+export const publicCreateOrder = async (req, res) => {
+    try {
+        const {
+            city = 'aswan',
+            requesterType = 'customer',
+            serviceType = 'delivery',
+            merchantName = '',
+            pickupAddress,
+            pickupCoords,
+            dropoffAddress,
+            dropoffCoords,
+            customerName = '',
+            customerPhone,
+            notes = '',
+            orderAmount = 0,
+            deliveryFee,
+            paymentMethod = 'cash_on_delivery'
+        } = req.body || {};
+
+        if (req.riderCustomer && req.riderCustomer.status === 'blocked') {
+            return res.status(403).json({ error: 'تم حظر حسابك من إنشاء طلبات جديدة. تواصل مع الإدارة.' });
+        }
+
+        const cleanPhone = normalizePhone(req.riderCustomer?.phone || customerPhone);
+        if (!isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (11 رقم يبدأ بـ 010/011/012/015)' });
+        }
+        if (!pickupAddress || !dropoffAddress) {
+            return res.status(400).json({ error: 'عنوان الاستلام وعنوان التوصيل مطلوبان' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+
+        // 1) فحص قائمة حظر الأرقام الوهمية
+        if (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(cleanPhone)) {
+            return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من إنشاء طلبات جديدة. تواصل مع الإدارة.' });
+        }
+
+        // 2) تعدد الأوردرات المتزامنة: حتى 5 أوردرات نشطة للعميل العادي ومفتوح للمحلات والمطاعم
+        const effectiveRequester = req.riderCustomer?.accountType || requesterType;
+        const normalizedRequester = effectiveRequester === 'merchant' ? 'merchant' : 'customer';
+        if (normalizedRequester === 'customer') {
+            const activeCount = await DeliveryOrder.countDocuments({
+                customerPhone: cleanPhone,
+                status: { $in: ['pending', 'accepted', 'picked_up'] }
+            });
+            if (activeCount >= 5) {
+                return res.status(429).json({
+                    error: 'لديك 5 طلبات نشطة حالياً (الحد الأقصى المتزامن للعميل). يمكنك فتح طلب جديد فور إتمام أحدها.'
+                });
+            }
+        }
+
+        // 3) حساب الحد الأدنى العادل على السيرفر والتحقق منه
+        const estimate = await computeFareEstimate(cfg, pickupCoords, dropoffCoords);
+        const requestedFee = Number(deliveryFee ?? estimate.minDeliveryFee);
+        if (!Number.isFinite(requestedFee) || requestedFee < estimate.minDeliveryFee) {
+            return res.status(400).json({
+                error: `الحد الأدنى لتوصيل هذا المشوار هو ${estimate.minDeliveryFee} ج.م ولا يمكن النزول عنه.`,
+                minDeliveryFee: estimate.minDeliveryFee
+            });
+        }
+        if (requestedFee > 1000) {
+            return res.status(400).json({ error: 'الحد الأقصى لأجر التوصيل هو 1000 ج.م' });
+        }
+
+        const buildMapsFromCoords = (coords) =>
+            coords && Number.isFinite(Number(coords.lat)) && Number.isFinite(Number(coords.lng))
+                ? `https://www.google.com/maps?q=${Number(coords.lat)},${Number(coords.lng)}`
+                : '';
+
+        const order = await DeliveryOrder.create({
+            city: String(city || 'aswan').toLowerCase().trim(),
+            zone: 'مركز أسوان (من صحاري لحد دراو)',
+            requesterType: normalizedRequester,
+            serviceType: serviceType === 'ride' ? 'ride' : 'delivery',
+            merchantName: String(merchantName || '').trim(),
+            pickupAddress: String(pickupAddress).trim(),
+            pickupMapsUrl: buildMapsFromCoords(pickupCoords),
+            pickupCoords: pickupCoords?.lat ? { lat: Number(pickupCoords.lat), lng: Number(pickupCoords.lng) } : { lat: null, lng: null },
+            dropoffAddress: String(dropoffAddress).trim(),
+            dropoffMapsUrl: buildMapsFromCoords(dropoffCoords),
+            dropoffCoords: dropoffCoords?.lat ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) } : { lat: null, lng: null },
+            customerId: req.riderCustomer ? req.riderCustomer._id : null,
+            customerName: String(customerName || req.riderCustomer?.name || '').trim(),
+            customerPhone: cleanPhone,
+            notes: String(notes || '').trim(),
+            distanceKm: estimate.distanceKm,
+            minDeliveryFee: estimate.minDeliveryFee,
+            surchargeAmount: estimate.surchargeAmount,
+            surchargeZoneName: estimate.surchargeZoneName,
+            orderAmount: Math.max(0, Number(orderAmount) || 0),
+            deliveryFee: Math.round(requestedFee),
+            platformFee: Math.max(0, Number(cfg.defaultPlatformFee || 0)),
+            paymentMethod: paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery'
+        });
+
+        return res.status(201).json({
+            orderCode: order.orderCode,
+            trackingToken: order.trackingToken,
+            status: order.status,
+            distanceKm: order.distanceKm,
+            minDeliveryFee: order.minDeliveryFee,
+            deliveryFee: order.deliveryFee
+        });
+    } catch (error) {
+        console.error('publicCreateOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال الطلب حالياً' });
+    }
+};
+
+export const publicTrackOrder = async (req, res) => {
+    try {
+        const { trackingToken } = req.params;
+        const order = await DeliveryOrder.findOne({ trackingToken })
+            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
+            .lean();
+
+        if (!order) {
+            return res.status(404).json({ error: 'رابط المتابعة غير صحيح أو الطلب غير موجود' });
+        }
+
+        // حماية الخصوصية: لا نعيد رقم أو عنوان العميل في المسار العام
+        return res.status(200).json({
+            order: {
+                orderCode: order.orderCode,
+                trackingToken: order.trackingToken,
+                status: order.status,
+                serviceType: order.serviceType,
+                distanceKm: order.distanceKm,
+                minDeliveryFee: order.minDeliveryFee,
+                deliveryFee: order.deliveryFee,
+                orderAmount: order.orderAmount,
+                surchargeAmount: order.surchargeAmount,
+                surchargeZoneName: order.surchargeZoneName,
+                boostCount: order.boostCount || 0,
+                lastBoostAt: order.lastBoostAt,
+                rider: order.riderId && ['accepted', 'picked_up', 'delivered'].includes(order.status)
+                    ? {
+                        name: order.riderId.name,
+                        phone: order.riderId.phone,
+                        vehicleType: order.riderId.vehicleType,
+                        ratingAvg: order.riderId.ratingAvg ?? 5.0,
+                        ratingCount: order.riderId.ratingCount ?? 0
+                    }
+                    : null,
+                createdAt: order.createdAt
+            }
+        });
+    } catch (error) {
+        console.error('publicTrackOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر متابعة الطلب' });
+    }
+};
+
+export const publicBoostOrder = async (req, res) => {
+    try {
+        const { trackingToken } = req.params;
+        const { newDeliveryFee } = req.body || {};
+        const targetFee = Math.round(Number(newDeliveryFee));
+
+        const existing = await DeliveryOrder.findOne({ trackingToken });
+        if (!existing) {
+            return res.status(404).json({ error: 'الطلب غير موجود' });
+        }
+        if (existing.status !== 'pending' || existing.riderId) {
+            return res.status(409).json({ error: 'لا يمكن تعديل السعر لأن طيّاراً قبل الطلب بالفعل أو تم إغلاقه' });
+        }
+        if (!Number.isFinite(targetFee) || targetFee < existing.deliveryFee + 5) {
+            return res.status(400).json({ error: `أقل زيادة مسموحة هي +5 ج.م (الحد الأدنى للزيادة الآن: ${existing.deliveryFee + 5} ج.م)` });
+        }
+        if (targetFee > 1000) {
+            return res.status(400).json({ error: 'الحد الأقصى لأجر التوصيل هو 1000 ج.م' });
+        }
+
+        // Cooldown 30 ثانية لمنع سبام الرنات
+        if (existing.lastBoostAt) {
+            const elapsedSec = (Date.now() - new Date(existing.lastBoostAt).getTime()) / 1000;
+            if (elapsedSec < 30) {
+                const waitSec = Math.ceil(30 - elapsedSec);
+                return res.status(429).json({ error: `يرجى الانتظار ${waitSec} ثانية قبل رفع السعر مرة أخرى` });
+            }
+        }
+
+        // تحديث ذري يضمن إن الأوردر لسه pending
+        const updated = await DeliveryOrder.findOneAndUpdate(
+            { trackingToken, status: 'pending', riderId: null },
+            {
+                $set: { deliveryFee: targetFee, lastBoostAt: new Date() },
+                $inc: { boostCount: 1 }
+            },
+            { new: true }
+        );
+
+        if (!updated) {
+            return res.status(409).json({ error: 'تم قبول الطلب من طيّار في نفس اللحظة!' });
+        }
+
+        return res.status(200).json({
+            message: `تم رفع أجر التوصيل إلى ${updated.deliveryFee} ج.م وإرسال تنبيه فوري للطيّارين!`,
+            deliveryFee: updated.deliveryFee,
+            boostCount: updated.boostCount,
+            lastBoostAt: updated.lastBoostAt
+        });
+    } catch (error) {
+        console.error('publicBoostOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر رفع سعر التوصيل' });
+    }
+};
+
+// ==========================================
+// 1. تسجيل ودخول الطيّار (Phone + PIN)
+// ==========================================
+export const registerRider = async (req, res) => {
+    try {
+        const { name, phone, pin, city = 'aswan', zone = 'مركز أسوان (من صحاري لحد دراو)', vehicleType = 'motorcycle' } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!name || !cleanPhone) {
+            return res.status(400).json({ error: 'الاسم ورقم الموبايل مطلوبان' });
+        }
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const existing = await Rider.findOne({ phone: cleanPhone });
+        if (existing) {
+            return res.status(409).json({ error: 'رقم الموبايل مسجّل بالفعل كطيّار' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const initialStatus = cfg.allowAutoApprove ? 'active' : 'pending_approval';
+
+        const rider = await Rider.create({
+            name: String(name).trim(),
+            phone: cleanPhone,
+            pinHash,
+            city: String(city || 'aswan').toLowerCase().trim(),
+            zone: String(zone || 'مركز أسوان (من صحاري لحد دراو)').trim(),
+            vehicleType,
+            status: initialStatus
+        });
+
+        const safeRider = {
+            _id: rider._id,
+            name: rider.name,
+            phone: rider.phone,
+            city: rider.city,
+            zone: rider.zone,
+            vehicleType: rider.vehicleType,
+            status: rider.status,
+            isOnline: rider.isOnline
+        };
+
+        return res.status(201).json({
+            message: initialStatus === 'active'
+                ? 'تم تسجيل وتفعيل حسابك بنجاح!'
+                : 'تم استلام طلبك بنجاح! حسابك الآن قيد المراجعة وسيتم تفعيله من إدارة صَرْح Riders.',
+            rider: safeRider,
+            token: initialStatus === 'active' ? signRiderToken(rider) : null
+        });
+    } catch (error) {
+        console.error('registerRider Error:', error);
+        return res.status(500).json({ error: 'حدث خطأ أثناء تسجيل الطيّار' });
+    }
+};
+
+export const loginRider = async (req, res) => {
+    try {
+        const { phone, pin } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!cleanPhone || !cleanPin) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم الموبايل والرقم السري (PIN)' });
+        }
+
+        const rider = await Rider.findOne({ phone: cleanPhone });
+        if (!rider) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الرقم السري غير صحيح' });
+        }
+
+        const valid = await bcrypt.compare(cleanPin, rider.pinHash);
+        if (!valid) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الرقم السري غير صحيح' });
+        }
+
+        if (rider.status === 'pending_approval') {
+            return res.status(403).json({
+                code: 'RIDER_PENDING_APPROVAL',
+                error: 'حسابك قيد المراجعة من الإدارة. سيتم تفعيله وإبلاغك قريباً.'
+            });
+        }
+
+        if (rider.status === 'suspended') {
+            return res.status(403).json({
+                code: 'RIDER_SUSPENDED',
+                error: 'تم إيقاف حسابك مؤقتاً. يرجى التواصل مع إدارة صَرْح Riders.'
+            });
+        }
+
+        rider.lastSeenAt = new Date();
+        await rider.save();
+
+        const token = signRiderToken(rider);
+        return res.status(200).json({
+            token,
+            rider: {
+                _id: rider._id,
+                name: rider.name,
+                phone: rider.phone,
+                city: rider.city,
+                zone: rider.zone,
+                vehicleType: rider.vehicleType,
+                status: rider.status,
+                isOnline: rider.isOnline,
+                completedOrdersCount: rider.completedOrdersCount
+            }
+        });
+    } catch (error) {
+        console.error('loginRider Error:', error);
+        return res.status(500).json({ error: 'حدث خطأ أثناء تسجيل الدخول' });
+    }
+};
+
+export const getRiderProfile = async (req, res) => {
+    return res.status(200).json({ rider: req.rider });
+};
+
+export const toggleRiderOnline = async (req, res) => {
+    try {
+        const nextOnline = typeof req.body?.isOnline === 'boolean'
+            ? req.body.isOnline
+            : !req.rider.isOnline;
+
+        const updated = await Rider.findByIdAndUpdate(
+            req.rider._id,
+            { $set: { isOnline: nextOnline, lastSeenAt: new Date() } },
+            { new: true }
+        ).select('-pinHash');
+
+        return res.status(200).json({ rider: updated });
+    } catch (error) {
+        console.error('toggleRiderOnline Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث حالة التواجد' });
+    }
+};
+
+export const updateFcmToken = async (req, res) => {
+    try {
+        const fcmToken = String(req.body?.fcmToken || '').trim();
+        await Rider.findByIdAndUpdate(req.rider._id, {
+            $set: { fcmToken: fcmToken || null, lastSeenAt: new Date() }
+        });
+        return res.status(200).json({ ok: true });
+    } catch (error) {
+        console.error('updateFcmToken Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ رمز الإشعارات' });
+    }
+};
+
+// ==========================================
+// 2. أوردرات الطيّار (المتاحة + القبول الذري + التحديث)
+// ==========================================
+export const getAvailableOrders = async (req, res) => {
+    try {
+        const orders = await DeliveryOrder.find({
+            city: req.rider.city,
+            status: 'pending',
+            riderId: null
+        })
+            .populate('customerId', 'ratingAvg ratingCount')
+            .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
+            .limit(30)
+            .lean();
+
+        return res.status(200).json({ orders });
+    } catch (error) {
+        console.error('getAvailableOrders Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل الأوردرات المتاحة' });
+    }
+};
+
+export const getMyOrders = async (req, res) => {
+    try {
+        const orders = await DeliveryOrder.find({ riderId: req.rider._id })
+            .sort({ updatedAt: -1 })
+            .limit(40)
+            .lean();
+
+        return res.status(200).json({ orders });
+    } catch (error) {
+        console.error('getMyOrders Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل أوردراتك' });
+    }
+};
+
+// قبول أوردر ذري (Atomic Claim) — يمنع تضارب طيّارين في نفس الثانية + يمنع الطيّار من قبول أكثر من أوردر نشط
+export const claimOrder = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+
+        const hasActiveOrder = await DeliveryOrder.exists({
+            riderId: req.rider._id,
+            status: { $in: ['accepted', 'picked_up'] }
+        });
+        if (hasActiveOrder) {
+            return res.status(409).json({
+                code: 'RIDER_HAS_ACTIVE_ORDER',
+                error: 'لديك أوردر نشط بالفعل! أنهِ توصيل الأوردر الحالي أولاً قبل قبول أوردر جديد.'
+            });
+        }
+
+        const claimed = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                city: req.rider.city,
+                status: 'pending',
+                riderId: null
+            },
+            {
+                $set: {
+                    status: 'accepted',
+                    riderId: req.rider._id,
+                    acceptedAt: new Date()
+                }
+            },
+            { new: true }
+        );
+
+        if (!claimed) {
+            return res.status(409).json({
+                code: 'ORDER_ALREADY_CLAIMED',
+                error: 'عذراً، الأوردر تم قبوله بالفعل من طيّار آخر أو لم يعد متاحاً.'
+            });
+        }
+
+        return res.status(200).json({
+            message: 'تم قبول الأوردر بنجاح! انطلق للاستلام.',
+            order: claimed
+        });
+    } catch (error) {
+        console.error('claimOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر قبول الأوردر' });
+    }
+};
+
+export const updateOrderStatus = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { status, cancelReason = '' } = req.body || {};
+
+        const allowedTransitions = {
+            accepted: ['picked_up', 'cancelled'],
+            picked_up: ['delivered', 'cancelled']
+        };
+
+        const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id });
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود أو غير مسند إليك' });
+        }
+
+        const nextAllowed = allowedTransitions[order.status] || [];
+        if (!nextAllowed.includes(status)) {
+            return res.status(400).json({ error: 'انتقال الحالة غير مسموح به حالياً' });
+        }
+
+        order.status = status;
+        if (status === 'picked_up') order.pickedUpAt = new Date();
+        if (status === 'delivered') {
+            order.deliveredAt = new Date();
+            await Rider.findByIdAndUpdate(req.rider._id, { $inc: { completedOrdersCount: 1 } });
+        }
+        if (status === 'cancelled') {
+            order.cancelledAt = new Date();
+            order.cancelReason = String(cancelReason || '').trim();
+        }
+
+        await order.save();
+        return res.status(200).json({ order });
+    } catch (error) {
+        console.error('updateOrderStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث حالة الأوردر' });
+    }
+};
+
+// ==========================================
+// 3. لوحة الإدارة والتوزيع (Super Admin)
+// ==========================================
+export const adminGetOverview = async (req, res) => {
+    try {
+        const city = String(req.query.city || 'aswan').toLowerCase().trim();
+        const [riders, orders, config, rawCustomers, disputes] = await Promise.all([
+            Rider.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean(),
+            DeliveryOrder.find({ city }).populate('riderId', 'name phone').sort({ createdAt: -1 }).limit(100).lean(),
+            getOrCreateCityConfig(city),
+            RiderCustomer.find({ city }).select('-pinHash').sort({ createdAt: -1 }).limit(100).lean(),
+            RiderDispute.find({ city }).sort({ status: 1, createdAt: -1 }).limit(100).lean()
+        ]);
+
+        const customers = rawCustomers.map((c) => {
+            const cOrders = orders.filter(
+                (o) => (o.customerId && String(o.customerId) === String(c._id)) || o.customerPhone === c.phone
+            );
+            return {
+                ...c,
+                orderStats: {
+                    total: cOrders.length,
+                    delivered: cOrders.filter((o) => o.status === 'delivered').length,
+                    cancelled: cOrders.filter((o) => o.status === 'cancelled').length
+                }
+            };
+        });
+
+        const stats = {
+            totalRiders: riders.length,
+            pendingRiders: riders.filter((r) => r.status === 'pending_approval').length,
+            activeRiders: riders.filter((r) => r.status === 'active').length,
+            onlineRiders: riders.filter((r) => r.status === 'active' && r.isOnline).length,
+            totalCustomers: customers.length,
+            openDisputes: disputes.filter((d) => d.status === 'open').length,
+            pendingOrders: orders.filter((o) => o.status === 'pending').length,
+            activeOrders: orders.filter((o) => ['accepted', 'picked_up'].includes(o.status)).length,
+            deliveredOrders: orders.filter((o) => o.status === 'delivered').length
+        };
+
+        return res.status(200).json({ city, stats, config, riders, orders, customers, disputes });
+    } catch (error) {
+        console.error('adminGetOverview Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل بيانات لوحة التوزيع' });
+    }
+};
+
+export const adminUpdateRiderStatus = async (req, res) => {
+    try {
+        const { riderId } = req.params;
+        const { status } = req.body || {};
+        if (!['pending_approval', 'active', 'suspended'].includes(status)) {
+            return res.status(400).json({ error: 'حالة غير صالحة' });
+        }
+
+        const update = { status };
+        if (status !== 'active') update.isOnline = false;
+
+        const rider = await Rider.findByIdAndUpdate(riderId, { $set: update }, { new: true }).select('-pinHash');
+        if (!rider) {
+            return res.status(404).json({ error: 'الطيّار غير موجود' });
+        }
+
+        return res.status(200).json({ rider });
+    } catch (error) {
+        console.error('adminUpdateRiderStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث حالة الطيّار' });
+    }
+};
+
+export const adminCreateOrder = async (req, res) => {
+    try {
+        const {
+            city = 'aswan',
+            zone = 'مركز أسوان (من صحاري لحد دراو)',
+            merchantName = '',
+            pickupAddress,
+            pickupMapsUrl = '',
+            dropoffAddress,
+            dropoffMapsUrl = '',
+            customerName = '',
+            customerPhone,
+            notes = '',
+            orderAmount = 0,
+            deliveryFee,
+            platformFee,
+            paymentMethod = 'cash_on_delivery'
+        } = req.body || {};
+
+        if (!pickupAddress || !dropoffAddress || !customerPhone) {
+            return res.status(400).json({ error: 'عنوان الاستلام وعنوان التوصيل ورقم العميل مطلوبون' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+        const finalDeliveryFee = Number(deliveryFee ?? cfg.minDeliveryFee ?? 35);
+        const finalPlatformFee = Number(platformFee ?? cfg.defaultPlatformFee ?? 0);
+
+        const order = await DeliveryOrder.create({
+            city: String(city || 'aswan').toLowerCase().trim(),
+            zone: String(zone || 'مركز أسوان (من صحاري لحد دراو)').trim(),
+            merchantName: String(merchantName || '').trim(),
+            pickupAddress: String(pickupAddress).trim(),
+            pickupMapsUrl: String(pickupMapsUrl || '').trim(),
+            dropoffAddress: String(dropoffAddress).trim(),
+            dropoffMapsUrl: String(dropoffMapsUrl || '').trim(),
+            customerName: String(customerName || '').trim(),
+            customerPhone: normalizePhone(customerPhone),
+            notes: String(notes || '').trim(),
+            minDeliveryFee: cfg.minDeliveryFee ?? 35,
+            orderAmount: Math.max(0, Number(orderAmount) || 0),
+            deliveryFee: Math.max(0, finalDeliveryFee),
+            platformFee: Math.max(0, finalPlatformFee),
+            paymentMethod: paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery'
+        });
+
+        return res.status(201).json({ order });
+    } catch (error) {
+        console.error('adminCreateOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إنشاء الأوردر' });
+    }
+};
+
+export const adminCancelOrder = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { cancelReason = 'تم الإلغاء من الإدارة' } = req.body || {};
+
+        const order = await DeliveryOrder.findByIdAndUpdate(
+            orderId,
+            {
+                $set: {
+                    status: 'cancelled',
+                    cancelledAt: new Date(),
+                    cancelReason: String(cancelReason).trim()
+                }
+            },
+            { new: true }
+        );
+
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود' });
+        }
+
+        return res.status(200).json({ order });
+    } catch (error) {
+        console.error('adminCancelOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إلغاء الأوردر' });
+    }
+};
+
+export const adminToggleBlockPhone = async (req, res) => {
+    try {
+        const city = String(req.body?.city || 'aswan').toLowerCase().trim();
+        const cleanPhone = normalizePhone(req.body?.phone);
+        const block = req.body?.block !== false;
+
+        if (!cleanPhone) {
+            return res.status(400).json({ error: 'رقم الموبايل مطلوب' });
+        }
+
+        const update = block
+            ? { $addToSet: { blockedPhones: cleanPhone } }
+            : { $pull: { blockedPhones: cleanPhone } };
+
+        const config = await RidersConfig.findOneAndUpdate(
+            { city },
+            update,
+            { new: true, upsert: true }
+        );
+
+        return res.status(200).json({
+            message: block ? `تم حظر الرقم ${cleanPhone} من إرسال طلبات جديدة` : `تم فك حظر الرقم ${cleanPhone}`,
+            blockedPhones: config.blockedPhones
+        });
+    } catch (error) {
+        console.error('adminToggleBlockPhone Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث قائمة الحظر' });
+    }
+};
+
+export const adminUpdateCustomerStatus = async (req, res) => {
+    try {
+        const { customerId } = req.params;
+        const { status } = req.body || {};
+        if (!['active', 'blocked'].includes(status)) {
+            return res.status(400).json({ error: 'حالة غير صالحة' });
+        }
+
+        const customer = await RiderCustomer.findByIdAndUpdate(
+            customerId,
+            { $set: { status } },
+            { new: true }
+        ).select('-pinHash');
+
+        if (!customer) {
+            return res.status(404).json({ error: 'حساب العميل غير موجود' });
+        }
+
+        // مزامنة رقم العميل مع قائمة حظر الأرقام
+        const blockUpdate = status === 'blocked'
+            ? { $addToSet: { blockedPhones: customer.phone } }
+            : { $pull: { blockedPhones: customer.phone } };
+        await RidersConfig.findOneAndUpdate({ city: customer.city || 'aswan' }, blockUpdate, { upsert: true });
+
+        return res.status(200).json({ customer });
+    } catch (error) {
+        console.error('adminUpdateCustomerStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث حالة العميل' });
+    }
+};
+
+// ==========================================
+// 4. البلاغات وطلبات الإلغاء بعد القبول (Disputes)
+// ==========================================
+export const customerCreateDispute = async (req, res) => {
+    try {
+        const { orderId, type = 'cancel_request', reason } = req.body || {};
+        if (!orderId || !String(reason || '').trim()) {
+            return res.status(400).json({ error: 'رقم الأوردر وسبب البلاغ مطلوبان' });
+        }
+
+        const order = await DeliveryOrder.findOne({
+            _id: orderId,
+            $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
+        });
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود' });
+        }
+
+        const existingOpen = await RiderDispute.findOne({
+            orderId: order._id,
+            reportedByRole: 'customer',
+            status: 'open'
+        });
+        if (existingOpen) {
+            return res.status(409).json({ error: 'تم إرسال بلاغ مفتوح بالفعل لهذا الأوردر وجاري مراجعته من الإدارة' });
+        }
+
+        const dispute = await RiderDispute.create({
+            orderId: order._id,
+            orderCode: order.orderCode,
+            city: order.city || 'aswan',
+            reportedByRole: 'customer',
+            reporterName: req.riderCustomer.name,
+            reporterPhone: req.riderCustomer.phone,
+            type: type === 'complaint' ? 'complaint' : 'cancel_request',
+            reason: String(reason).trim()
+        });
+
+        return res.status(201).json({ message: 'تم إرسال طلبك للإدارة بنجاح وسيتم التواصل معك فوراً', dispute });
+    } catch (error) {
+        console.error('customerCreateDispute Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال البلاغ' });
+    }
+};
+
+export const riderCreateDispute = async (req, res) => {
+    try {
+        const { orderId, type = 'cancel_request', reason } = req.body || {};
+        if (!orderId || !String(reason || '').trim()) {
+            return res.status(400).json({ error: 'رقم الأوردر وسبب البلاغ مطلوبان' });
+        }
+
+        const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id });
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود أو غير مسند إليك' });
+        }
+
+        const existingOpen = await RiderDispute.findOne({
+            orderId: order._id,
+            reportedByRole: 'rider',
+            status: 'open'
+        });
+        if (existingOpen) {
+            return res.status(409).json({ error: 'تم إرسال بلاغ مفتوح بالفعل لهذا الأوردر وجاري مراجعته من الإدارة' });
+        }
+
+        const dispute = await RiderDispute.create({
+            orderId: order._id,
+            orderCode: order.orderCode,
+            city: order.city || 'aswan',
+            reportedByRole: 'rider',
+            reporterName: req.rider.name,
+            reporterPhone: req.rider.phone,
+            type: type === 'complaint' ? 'complaint' : 'cancel_request',
+            reason: String(reason).trim()
+        });
+
+        return res.status(201).json({ message: 'تم رفع البلاغ للإدارة بنجاح', dispute });
+    } catch (error) {
+        console.error('riderCreateDispute Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال البلاغ' });
+    }
+};
+
+export const adminResolveDispute = async (req, res) => {
+    try {
+        const { disputeId } = req.params;
+        const { adminNote = '', cancelOrder = false } = req.body || {};
+
+        const dispute = await RiderDispute.findByIdAndUpdate(
+            disputeId,
+            {
+                $set: {
+                    status: 'resolved',
+                    adminNote: String(adminNote || '').trim(),
+                    resolvedAt: new Date()
+                }
+            },
+            { new: true }
+        );
+        if (!dispute) {
+            return res.status(404).json({ error: 'البلاغ غير موجود' });
+        }
+
+        if (cancelOrder && dispute.orderId) {
+            await DeliveryOrder.findByIdAndUpdate(dispute.orderId, {
+                $set: {
+                    status: 'cancelled',
+                    cancelledAt: new Date(),
+                    cancelReason: `إلغاء إداري بناءً على بلاغ (${dispute.orderCode})`
+                }
+            });
+        }
+
+        return res.status(200).json({ dispute });
+    } catch (error) {
+        console.error('adminResolveDispute Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث البلاغ' });
+    }
+};
+
+// ==========================================
+// 5. محفظة الطيّار ومصاريف الموتوسيكل (Africa/Cairo)
+// ==========================================
+export const getRiderWallet = async (req, res) => {
+    try {
+        const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const [deliveredOrders, expenses] = await Promise.all([
+            DeliveryOrder.find({
+                riderId: req.rider._id,
+                status: 'delivered',
+                deliveredAt: { $gte: since }
+            }).select('deliveryFee deliveredAt orderCode').lean(),
+            RiderExpense.find({
+                riderId: req.rider._id,
+                createdAt: { $gte: since }
+            }).sort({ createdAt: -1 }).lean()
+        ]);
+
+        const todayKey = toCairoDayKey(new Date());
+        const dayMap = new Map();
+
+        const ensureDay = (key) => {
+            if (!dayMap.has(key)) {
+                dayMap.set(key, { dayKey: key, income: 0, expenses: 0, net: 0, ordersCount: 0 });
+            }
+            return dayMap.get(key);
+        };
+
+        ensureDay(todayKey);
+
+        for (const o of deliveredOrders) {
+            const key = toCairoDayKey(o.deliveredAt || new Date());
+            const d = ensureDay(key);
+            d.income += Number(o.deliveryFee || 0);
+            d.ordersCount += 1;
+        }
+
+        for (const ex of expenses) {
+            const key = ex.dayKey || toCairoDayKey(ex.createdAt || new Date());
+            const d = ensureDay(key);
+            d.expenses += Number(ex.amount || 0);
+        }
+
+        const dailyBreakdown = Array.from(dayMap.values())
+            .map((d) => ({ ...d, net: d.income - d.expenses }))
+            .sort((a, b) => b.dayKey.localeCompare(a.dayKey));
+
+        const today = dailyBreakdown.find((d) => d.dayKey === todayKey) || {
+            dayKey: todayKey,
+            income: 0,
+            expenses: 0,
+            net: 0,
+            ordersCount: 0
+        };
+
+        return res.status(200).json({
+            today,
+            dailyBreakdown,
+            recentExpenses: expenses.slice(0, 30)
+        });
+    } catch (error) {
+        console.error('getRiderWallet Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل بيانات المحفظة' });
+    }
+};
+
+export const addRiderExpense = async (req, res) => {
+    try {
+        const { category = 'fuel', amount, note = '' } = req.body || {};
+        const numAmount = Number(amount);
+        if (!Number.isFinite(numAmount) || numAmount <= 0) {
+            return res.status(400).json({ error: 'يرجى إدخال قيمة مصروف صحيحة' });
+        }
+
+        const validCat = ['fuel', 'maintenance', 'oil', 'other'].includes(category) ? category : 'other';
+        const expense = await RiderExpense.create({
+            riderId: req.rider._id,
+            category: validCat,
+            amount: Math.round(numAmount),
+            note: String(note || '').trim(),
+            dayKey: toCairoDayKey(new Date())
+        });
+
+        return res.status(201).json({ expense });
+    } catch (error) {
+        console.error('addRiderExpense Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل المصروف' });
+    }
+};
+
+export const deleteRiderExpense = async (req, res) => {
+    try {
+        const { expenseId } = req.params;
+        await RiderExpense.findOneAndDelete({ _id: expenseId, riderId: req.rider._id });
+        return res.status(200).json({ ok: true });
+    } catch (error) {
+        console.error('deleteRiderExpense Error:', error);
+        return res.status(500).json({ error: 'تعذر حذف المصروف' });
+    }
+};
+
+// ==========================================
+// 6. نظام التقييمات المتبادل (العميل ⇄ الطيّار)
+// ==========================================
+export const customerRateRider = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { stars, tags = [], comment = '' } = req.body || {};
+        const numStars = Number(stars);
+        if (!Number.isInteger(numStars) || numStars < 1 || numStars > 5) {
+            return res.status(400).json({ error: 'التقييم يجب أن يكون من 1 إلى 5 نجوم' });
+        }
+
+        const updatedOrder = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+                status: 'delivered',
+                'customerRatingToRider.ratedAt': null
+            },
+            {
+                $set: {
+                    customerRatingToRider: {
+                        stars: numStars,
+                        tags: Array.isArray(tags) ? tags.slice(0, 5).map((t) => String(t).trim()) : [],
+                        comment: String(comment || '').trim().slice(0, 250),
+                        ratedAt: new Date()
+                    }
+                }
+            },
+            { new: true }
+        );
+
+        if (!updatedOrder) {
+            return res.status(409).json({ error: 'تم تقييم هذا الأوردر بالفعل أو لم يكتمل توصيله بعد' });
+        }
+
+        if (updatedOrder.riderId) {
+            const rider = await Rider.findByIdAndUpdate(
+                updatedOrder.riderId,
+                { $inc: { ratingSum: numStars, ratingCount: 1 } },
+                { new: true }
+            );
+            if (rider && rider.ratingCount > 0) {
+                rider.ratingAvg = Math.round((rider.ratingSum / rider.ratingCount) * 10) / 10;
+                await rider.save();
+            }
+        }
+
+        return res.status(200).json({ message: 'شكراً لتقييمك!', order: updatedOrder });
+    } catch (error) {
+        console.error('customerRateRider Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ التقييم' });
+    }
+};
+
+export const riderRateCustomer = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { stars, comment = '' } = req.body || {};
+        const numStars = Number(stars);
+        if (!Number.isInteger(numStars) || numStars < 1 || numStars > 5) {
+            return res.status(400).json({ error: 'التقييم يجب أن يكون من 1 إلى 5 نجوم' });
+        }
+
+        const updatedOrder = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                riderId: req.rider._id,
+                status: 'delivered',
+                'riderRatingToCustomer.ratedAt': null
+            },
+            {
+                $set: {
+                    riderRatingToCustomer: {
+                        stars: numStars,
+                        comment: String(comment || '').trim().slice(0, 250),
+                        ratedAt: new Date()
+                    }
+                }
+            },
+            { new: true }
+        );
+
+        if (!updatedOrder) {
+            return res.status(409).json({ error: 'تم تقييم العميل بالفعل أو لم يكتمل التوصيل بعد' });
+        }
+
+        const customerFilter = updatedOrder.customerId
+            ? { _id: updatedOrder.customerId }
+            : { phone: updatedOrder.customerPhone };
+
+        const customer = await RiderCustomer.findOneAndUpdate(
+            customerFilter,
+            { $inc: { ratingSum: numStars, ratingCount: 1 } },
+            { new: true }
+        );
+        if (customer && customer.ratingCount > 0) {
+            customer.ratingAvg = Math.round((customer.ratingSum / customer.ratingCount) * 10) / 10;
+            await customer.save();
+        }
+
+        return res.status(200).json({ message: 'تم حفظ تقييم العميل بنجاح', order: updatedOrder });
+    } catch (error) {
+        console.error('riderRateCustomer Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ تقييم العميل' });
+    }
+};
+
+export const adminUpdateConfig = async (req, res) => {
+    try {
+        const city = String(req.body?.city || 'aswan').toLowerCase().trim();
+        const updates = {};
+        if (['fixed_per_order', 'percentage', 'subscription'].includes(req.body?.pricingModel)) {
+            updates.pricingModel = req.body.pricingModel;
+        }
+        if (req.body?.defaultPlatformFee !== undefined) {
+            updates.defaultPlatformFee = Math.max(0, Number(req.body.defaultPlatformFee) || 0);
+        }
+        if (req.body?.defaultDeliveryFee !== undefined) {
+            updates.defaultDeliveryFee = Math.max(0, Number(req.body.defaultDeliveryFee) || 0);
+        }
+        if (req.body?.pricePerKm !== undefined) {
+            updates.pricePerKm = Math.max(1, Number(req.body.pricePerKm) || 10);
+        }
+        if (req.body?.minDeliveryFee !== undefined) {
+            updates.minDeliveryFee = Math.max(5, Number(req.body.minDeliveryFee) || 35);
+        }
+        if (req.body?.roundStep !== undefined) {
+            updates.roundStep = Math.max(1, Number(req.body.roundStep) || 5);
+        }
+        if (Array.isArray(req.body?.zoneSurcharges)) {
+            updates.zoneSurcharges = req.body.zoneSurcharges;
+        }
+        if (typeof req.body?.allowAutoApprove === 'boolean') {
+            updates.allowAutoApprove = req.body.allowAutoApprove;
+        }
+
+        const config = await RidersConfig.findOneAndUpdate(
+            { city },
+            { $set: updates },
+            { new: true, upsert: true }
+        );
+
+        return res.status(200).json({ config });
+    } catch (error) {
+        console.error('adminUpdateConfig Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث إعدادات المنصة' });
+    }
+};

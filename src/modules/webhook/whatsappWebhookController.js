@@ -2,6 +2,8 @@
 import crypto from 'crypto';
 import PendingRegistration from '../../models/PendingRegistration.js';
 import PasswordReset from '../../models/PasswordReset.js';
+import RiderOtpSession from '../riders/models/RiderOtpSession.js';
+import RiderCustomer from '../riders/models/RiderCustomer.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
 import { normalizePhone } from '../../utils/phone.js';
 
@@ -125,6 +127,7 @@ export const handleWhatsAppWebhook = async (req, res) => {
                     const bodyText = extractIncomingContent(msg);
                     const codeMatch = msg?.type === 'text' ? bodyText.match(/SARH-\d{5}/i) : null;
                     const resetMatch = msg?.type === 'text' ? bodyText.match(/RESET-\d{5}/i) : null;
+                    const goMatch = msg?.type === 'text' ? bodyText.match(/GO-\d{5}/i) : null;
 
                     // تحويل كل رسالة واردة لرقم Meta فوراً لتليجرام
                     await notifyTelegramWhatsApp({
@@ -133,8 +136,69 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         senderPhone,
                         msgType: msg?.type || 'unknown',
                         bodyText,
-                        isActivation: Boolean(codeMatch || resetMatch)
+                        isActivation: Boolean(codeMatch || resetMatch || goMatch)
                     });
+
+                    // تفعيل حساب أو استعادة PIN لـ SARH Go (GO-XXXXX)
+                    if (goMatch) {
+                        const goCode = goMatch[0].toUpperCase();
+                        const goSession = await RiderOtpSession.findOne({
+                            verificationCode: goCode,
+                            status: 'pending',
+                            expiresAt: { $gt: new Date() }
+                        });
+
+                        if (!goSession) {
+                            await sendWhatsAppReply(
+                                senderRaw,
+                                'عذراً، كود التفعيل غير صحيح أو انتهت صلاحيته. يرجى العودة لصفحة SARH Go لطلب كود جديد.'
+                            );
+                            continue;
+                        }
+
+                        if (goSession.phone !== senderPhone) {
+                            await sendWhatsAppReply(
+                                senderRaw,
+                                `يرجى إرسال كود التفعيل من نفس رقم الموبايل المسجّل في SARH Go (${goSession.phone}) لتأكيد هويتك.`
+                            );
+                            continue;
+                        }
+
+                        if (goSession.purpose === 'reset_pin') {
+                            goSession.status = 'verified';
+                            goSession.resetToken = crypto.randomBytes(24).toString('hex');
+                            await goSession.save();
+
+                            await sendWhatsAppReply(
+                                senderRaw,
+                                'تم التحقق من رقمك بنجاح ✅\nارجع الآن لصفحة SARH Go واكتب الرقم السري (PIN) الجديد.'
+                            );
+                            continue;
+                        }
+
+                        // purpose === 'register'
+                        let customer = await RiderCustomer.findOne({ phone: goSession.phone });
+                        if (!customer) {
+                            customer = await RiderCustomer.create({
+                                name: goSession.payload?.name || 'عميل صَرْح Go',
+                                phone: goSession.phone,
+                                pinHash: goSession.payload?.pinHash,
+                                accountType: goSession.payload?.accountType === 'merchant' ? 'merchant' : 'customer',
+                                city: goSession.payload?.city || 'aswan',
+                                lastLoginAt: new Date()
+                            });
+                        }
+
+                        goSession.customerId = customer._id;
+                        goSession.status = 'verified';
+                        await goSession.save();
+
+                        await sendWhatsAppReply(
+                            senderRaw,
+                            `أهلاً بك في صَرْح Go أسوان! 🏍️🎉\nتم تفعيل حسابك «${customer.name}» بنجاح.\nارجع للصفحة دلوقتي وهتدخلك أوتوماتيك لطلب طيّارك في ثواني.`
+                        );
+                        continue;
+                    }
 
                     if (resetMatch) {
                         const resetCode = resetMatch[0].toUpperCase();
