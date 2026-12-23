@@ -5,6 +5,11 @@ import Rider from './models/Rider.js';
 import RiderCustomer from './models/RiderCustomer.js';
 import DeliveryOrder from './models/DeliveryOrder.js';
 import RidersConfig from './models/RidersConfig.js';
+import RiderDispute from './models/RiderDispute.js';
+import RiderExpense from './models/RiderExpense.js';
+
+const toCairoDayKey = (date = new Date()) =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
 
 const normalizePhone = (raw) => String(raw || '').replace(/[\s\-()]/g, '').trim();
 const isValidEgyptianMobile = (phone) => /^01[0125]\d{8}$/.test(phone);
@@ -384,7 +389,7 @@ export const publicCreateOrder = async (req, res) => {
             return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من إنشاء طلبات جديدة. تواصل مع الإدارة.' });
         }
 
-        // 2) منع الإغراق: الزبون العادي مسموح له بأوردر واحد نشط فقط
+        // 2) تعدد الأوردرات المتزامنة: حتى 5 أوردرات نشطة للعميل العادي ومفتوح للمحلات والمطاعم
         const effectiveRequester = req.riderCustomer?.accountType || requesterType;
         const normalizedRequester = effectiveRequester === 'merchant' ? 'merchant' : 'customer';
         if (normalizedRequester === 'customer') {
@@ -392,9 +397,9 @@ export const publicCreateOrder = async (req, res) => {
                 customerPhone: cleanPhone,
                 status: { $in: ['pending', 'accepted', 'picked_up'] }
             });
-            if (activeCount >= 1) {
+            if (activeCount >= 5) {
                 return res.status(429).json({
-                    error: 'لديك طلب نشط بالفعل حالياً. يمكنك متابعته أو انتظار إتمامه قبل إرسال طلب جديد.'
+                    error: 'لديك 5 طلبات نشطة حالياً (الحد الأقصى المتزامن للعميل). يمكنك فتح طلب جديد فور إتمام أحدها.'
                 });
             }
         }
@@ -826,11 +831,12 @@ export const updateOrderStatus = async (req, res) => {
 export const adminGetOverview = async (req, res) => {
     try {
         const city = String(req.query.city || 'aswan').toLowerCase().trim();
-        const [riders, orders, config, rawCustomers] = await Promise.all([
+        const [riders, orders, config, rawCustomers, disputes] = await Promise.all([
             Rider.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean(),
             DeliveryOrder.find({ city }).populate('riderId', 'name phone').sort({ createdAt: -1 }).limit(100).lean(),
             getOrCreateCityConfig(city),
-            RiderCustomer.find({ city }).select('-pinHash').sort({ createdAt: -1 }).limit(100).lean()
+            RiderCustomer.find({ city }).select('-pinHash').sort({ createdAt: -1 }).limit(100).lean(),
+            RiderDispute.find({ city }).sort({ status: 1, createdAt: -1 }).limit(100).lean()
         ]);
 
         const customers = rawCustomers.map((c) => {
@@ -853,12 +859,13 @@ export const adminGetOverview = async (req, res) => {
             activeRiders: riders.filter((r) => r.status === 'active').length,
             onlineRiders: riders.filter((r) => r.status === 'active' && r.isOnline).length,
             totalCustomers: customers.length,
+            openDisputes: disputes.filter((d) => d.status === 'open').length,
             pendingOrders: orders.filter((o) => o.status === 'pending').length,
             activeOrders: orders.filter((o) => ['accepted', 'picked_up'].includes(o.status)).length,
             deliveredOrders: orders.filter((o) => o.status === 'delivered').length
         };
 
-        return res.status(200).json({ city, stats, config, riders, orders, customers });
+        return res.status(200).json({ city, stats, config, riders, orders, customers, disputes });
     } catch (error) {
         console.error('adminGetOverview Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل بيانات لوحة التوزيع' });
@@ -1026,6 +1033,228 @@ export const adminUpdateCustomerStatus = async (req, res) => {
     } catch (error) {
         console.error('adminUpdateCustomerStatus Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث حالة العميل' });
+    }
+};
+
+// ==========================================
+// 4. البلاغات وطلبات الإلغاء بعد القبول (Disputes)
+// ==========================================
+export const customerCreateDispute = async (req, res) => {
+    try {
+        const { orderId, type = 'cancel_request', reason } = req.body || {};
+        if (!orderId || !String(reason || '').trim()) {
+            return res.status(400).json({ error: 'رقم الأوردر وسبب البلاغ مطلوبان' });
+        }
+
+        const order = await DeliveryOrder.findOne({
+            _id: orderId,
+            $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
+        });
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود' });
+        }
+
+        const existingOpen = await RiderDispute.findOne({
+            orderId: order._id,
+            reportedByRole: 'customer',
+            status: 'open'
+        });
+        if (existingOpen) {
+            return res.status(409).json({ error: 'تم إرسال بلاغ مفتوح بالفعل لهذا الأوردر وجاري مراجعته من الإدارة' });
+        }
+
+        const dispute = await RiderDispute.create({
+            orderId: order._id,
+            orderCode: order.orderCode,
+            city: order.city || 'aswan',
+            reportedByRole: 'customer',
+            reporterName: req.riderCustomer.name,
+            reporterPhone: req.riderCustomer.phone,
+            type: type === 'complaint' ? 'complaint' : 'cancel_request',
+            reason: String(reason).trim()
+        });
+
+        return res.status(201).json({ message: 'تم إرسال طلبك للإدارة بنجاح وسيتم التواصل معك فوراً', dispute });
+    } catch (error) {
+        console.error('customerCreateDispute Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال البلاغ' });
+    }
+};
+
+export const riderCreateDispute = async (req, res) => {
+    try {
+        const { orderId, type = 'cancel_request', reason } = req.body || {};
+        if (!orderId || !String(reason || '').trim()) {
+            return res.status(400).json({ error: 'رقم الأوردر وسبب البلاغ مطلوبان' });
+        }
+
+        const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id });
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود أو غير مسند إليك' });
+        }
+
+        const existingOpen = await RiderDispute.findOne({
+            orderId: order._id,
+            reportedByRole: 'rider',
+            status: 'open'
+        });
+        if (existingOpen) {
+            return res.status(409).json({ error: 'تم إرسال بلاغ مفتوح بالفعل لهذا الأوردر وجاري مراجعته من الإدارة' });
+        }
+
+        const dispute = await RiderDispute.create({
+            orderId: order._id,
+            orderCode: order.orderCode,
+            city: order.city || 'aswan',
+            reportedByRole: 'rider',
+            reporterName: req.rider.name,
+            reporterPhone: req.rider.phone,
+            type: type === 'complaint' ? 'complaint' : 'cancel_request',
+            reason: String(reason).trim()
+        });
+
+        return res.status(201).json({ message: 'تم رفع البلاغ للإدارة بنجاح', dispute });
+    } catch (error) {
+        console.error('riderCreateDispute Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال البلاغ' });
+    }
+};
+
+export const adminResolveDispute = async (req, res) => {
+    try {
+        const { disputeId } = req.params;
+        const { adminNote = '', cancelOrder = false } = req.body || {};
+
+        const dispute = await RiderDispute.findByIdAndUpdate(
+            disputeId,
+            {
+                $set: {
+                    status: 'resolved',
+                    adminNote: String(adminNote || '').trim(),
+                    resolvedAt: new Date()
+                }
+            },
+            { new: true }
+        );
+        if (!dispute) {
+            return res.status(404).json({ error: 'البلاغ غير موجود' });
+        }
+
+        if (cancelOrder && dispute.orderId) {
+            await DeliveryOrder.findByIdAndUpdate(dispute.orderId, {
+                $set: {
+                    status: 'cancelled',
+                    cancelledAt: new Date(),
+                    cancelReason: `إلغاء إداري بناءً على بلاغ (${dispute.orderCode})`
+                }
+            });
+        }
+
+        return res.status(200).json({ dispute });
+    } catch (error) {
+        console.error('adminResolveDispute Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث البلاغ' });
+    }
+};
+
+// ==========================================
+// 5. محفظة الطيّار ومصاريف الموتوسيكل (Africa/Cairo)
+// ==========================================
+export const getRiderWallet = async (req, res) => {
+    try {
+        const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const [deliveredOrders, expenses] = await Promise.all([
+            DeliveryOrder.find({
+                riderId: req.rider._id,
+                status: 'delivered',
+                deliveredAt: { $gte: since }
+            }).select('deliveryFee deliveredAt orderCode').lean(),
+            RiderExpense.find({
+                riderId: req.rider._id,
+                createdAt: { $gte: since }
+            }).sort({ createdAt: -1 }).lean()
+        ]);
+
+        const todayKey = toCairoDayKey(new Date());
+        const dayMap = new Map();
+
+        const ensureDay = (key) => {
+            if (!dayMap.has(key)) {
+                dayMap.set(key, { dayKey: key, income: 0, expenses: 0, net: 0, ordersCount: 0 });
+            }
+            return dayMap.get(key);
+        };
+
+        ensureDay(todayKey);
+
+        for (const o of deliveredOrders) {
+            const key = toCairoDayKey(o.deliveredAt || new Date());
+            const d = ensureDay(key);
+            d.income += Number(o.deliveryFee || 0);
+            d.ordersCount += 1;
+        }
+
+        for (const ex of expenses) {
+            const key = ex.dayKey || toCairoDayKey(ex.createdAt || new Date());
+            const d = ensureDay(key);
+            d.expenses += Number(ex.amount || 0);
+        }
+
+        const dailyBreakdown = Array.from(dayMap.values())
+            .map((d) => ({ ...d, net: d.income - d.expenses }))
+            .sort((a, b) => b.dayKey.localeCompare(a.dayKey));
+
+        const today = dailyBreakdown.find((d) => d.dayKey === todayKey) || {
+            dayKey: todayKey,
+            income: 0,
+            expenses: 0,
+            net: 0,
+            ordersCount: 0
+        };
+
+        return res.status(200).json({
+            today,
+            dailyBreakdown,
+            recentExpenses: expenses.slice(0, 30)
+        });
+    } catch (error) {
+        console.error('getRiderWallet Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل بيانات المحفظة' });
+    }
+};
+
+export const addRiderExpense = async (req, res) => {
+    try {
+        const { category = 'fuel', amount, note = '' } = req.body || {};
+        const numAmount = Number(amount);
+        if (!Number.isFinite(numAmount) || numAmount <= 0) {
+            return res.status(400).json({ error: 'يرجى إدخال قيمة مصروف صحيحة' });
+        }
+
+        const validCat = ['fuel', 'maintenance', 'oil', 'other'].includes(category) ? category : 'other';
+        const expense = await RiderExpense.create({
+            riderId: req.rider._id,
+            category: validCat,
+            amount: Math.round(numAmount),
+            note: String(note || '').trim(),
+            dayKey: toCairoDayKey(new Date())
+        });
+
+        return res.status(201).json({ expense });
+    } catch (error) {
+        console.error('addRiderExpense Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل المصروف' });
+    }
+};
+
+export const deleteRiderExpense = async (req, res) => {
+    try {
+        const { expenseId } = req.params;
+        await RiderExpense.findOneAndDelete({ _id: expenseId, riderId: req.rider._id });
+        return res.status(200).json({ ok: true });
+    } catch (error) {
+        console.error('deleteRiderExpense Error:', error);
+        return res.status(500).json({ error: 'تعذر حذف المصروف' });
     }
 };
 

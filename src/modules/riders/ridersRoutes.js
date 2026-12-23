@@ -11,6 +11,7 @@ import {
     deleteCustomerAddress,
     getCustomerOrders,
     cancelCustomerOrder,
+    customerCreateDispute,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -20,6 +21,10 @@ import {
     getRiderProfile,
     toggleRiderOnline,
     updateFcmToken,
+    getRiderWallet,
+    addRiderExpense,
+    deleteRiderExpense,
+    riderCreateDispute,
     getAvailableOrders,
     getMyOrders,
     claimOrder,
@@ -27,6 +32,7 @@ import {
     adminGetOverview,
     adminUpdateRiderStatus,
     adminUpdateCustomerStatus,
+    adminResolveDispute,
     adminCreateOrder,
     adminCancelOrder,
     adminToggleBlockPhone,
@@ -43,6 +49,7 @@ router.post('/customer/addresses', protectRiderCustomer, addCustomerAddress);
 router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAddress);
 router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
 router.patch('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
+router.post('/customer/disputes', protectRiderCustomer, customerCreateDispute);
 
 // مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
 router.post('/public/estimate', publicEstimateFare);
@@ -58,6 +65,10 @@ router.post('/login', authRateLimiter, loginRider);
 router.get('/me', protectRider, getRiderProfile);
 router.patch('/me/online', protectRider, toggleRiderOnline);
 router.patch('/me/fcm-token', protectRider, updateFcmToken);
+router.get('/me/wallet', protectRider, getRiderWallet);
+router.post('/me/expenses', protectRider, addRiderExpense);
+router.delete('/me/expenses/:expenseId', protectRider, deleteRiderExpense);
+router.post('/disputes', protectRider, riderCreateDispute);
 
 router.get('/orders/available', protectRider, getAvailableOrders);
 router.get('/orders/mine', protectRider, getMyOrders);
@@ -68,6 +79,7 @@ router.patch('/orders/:orderId/status', protectRider, updateOrderStatus);
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
 router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, adminUpdateCustomerStatus);
+router.patch('/admin/disputes/:disputeId/resolve', protect, requireSuperAdmin, adminResolveDispute);
 router.post('/admin/orders', protect, requireSuperAdmin, adminCreateOrder);
 router.patch('/admin/orders/:orderId/cancel', protect, requireSuperAdmin, adminCancelOrder);
 router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockPhone);
