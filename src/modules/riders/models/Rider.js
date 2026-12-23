@@ -57,7 +57,10 @@ const riderSchema = new mongoose.Schema({
     completedOrdersCount: {
         type: Number,
         default: 0
-    }
+    },
+    ratingSum: { type: Number, default: 0 },
+    ratingCount: { type: Number, default: 0 },
+    ratingAvg: { type: Number, default: 5.0 }
 }, { timestamps: true });
 
 riderSchema.index({ city: 1, status: 1, isOnline: 1 });

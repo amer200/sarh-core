@@ -300,7 +300,7 @@ export const getCustomerOrders = async (req, res) => {
         const orders = await DeliveryOrder.find({
             $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
         })
-            .populate('riderId', 'name phone vehicleType')
+            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
             .sort({ createdAt: -1 })
             .limit(40)
             .lean();
@@ -473,7 +473,7 @@ export const publicTrackOrder = async (req, res) => {
     try {
         const { trackingToken } = req.params;
         const order = await DeliveryOrder.findOne({ trackingToken })
-            .populate('riderId', 'name phone vehicleType')
+            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
             .lean();
 
         if (!order) {
@@ -499,7 +499,9 @@ export const publicTrackOrder = async (req, res) => {
                     ? {
                         name: order.riderId.name,
                         phone: order.riderId.phone,
-                        vehicleType: order.riderId.vehicleType
+                        vehicleType: order.riderId.vehicleType,
+                        ratingAvg: order.riderId.ratingAvg ?? 5.0,
+                        ratingCount: order.riderId.ratingCount ?? 0
                     }
                     : null,
                 createdAt: order.createdAt
@@ -729,6 +731,7 @@ export const getAvailableOrders = async (req, res) => {
             status: 'pending',
             riderId: null
         })
+            .populate('customerId', 'ratingAvg ratingCount')
             .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
             .limit(30)
             .lean();
@@ -1273,6 +1276,114 @@ export const deleteRiderExpense = async (req, res) => {
     } catch (error) {
         console.error('deleteRiderExpense Error:', error);
         return res.status(500).json({ error: 'تعذر حذف المصروف' });
+    }
+};
+
+// ==========================================
+// 6. نظام التقييمات المتبادل (العميل ⇄ الطيّار)
+// ==========================================
+export const customerRateRider = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { stars, tags = [], comment = '' } = req.body || {};
+        const numStars = Number(stars);
+        if (!Number.isInteger(numStars) || numStars < 1 || numStars > 5) {
+            return res.status(400).json({ error: 'التقييم يجب أن يكون من 1 إلى 5 نجوم' });
+        }
+
+        const updatedOrder = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+                status: 'delivered',
+                'customerRatingToRider.ratedAt': null
+            },
+            {
+                $set: {
+                    customerRatingToRider: {
+                        stars: numStars,
+                        tags: Array.isArray(tags) ? tags.slice(0, 5).map((t) => String(t).trim()) : [],
+                        comment: String(comment || '').trim().slice(0, 250),
+                        ratedAt: new Date()
+                    }
+                }
+            },
+            { new: true }
+        );
+
+        if (!updatedOrder) {
+            return res.status(409).json({ error: 'تم تقييم هذا الأوردر بالفعل أو لم يكتمل توصيله بعد' });
+        }
+
+        if (updatedOrder.riderId) {
+            const rider = await Rider.findByIdAndUpdate(
+                updatedOrder.riderId,
+                { $inc: { ratingSum: numStars, ratingCount: 1 } },
+                { new: true }
+            );
+            if (rider && rider.ratingCount > 0) {
+                rider.ratingAvg = Math.round((rider.ratingSum / rider.ratingCount) * 10) / 10;
+                await rider.save();
+            }
+        }
+
+        return res.status(200).json({ message: 'شكراً لتقييمك!', order: updatedOrder });
+    } catch (error) {
+        console.error('customerRateRider Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ التقييم' });
+    }
+};
+
+export const riderRateCustomer = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { stars, comment = '' } = req.body || {};
+        const numStars = Number(stars);
+        if (!Number.isInteger(numStars) || numStars < 1 || numStars > 5) {
+            return res.status(400).json({ error: 'التقييم يجب أن يكون من 1 إلى 5 نجوم' });
+        }
+
+        const updatedOrder = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                riderId: req.rider._id,
+                status: 'delivered',
+                'riderRatingToCustomer.ratedAt': null
+            },
+            {
+                $set: {
+                    riderRatingToCustomer: {
+                        stars: numStars,
+                        comment: String(comment || '').trim().slice(0, 250),
+                        ratedAt: new Date()
+                    }
+                }
+            },
+            { new: true }
+        );
+
+        if (!updatedOrder) {
+            return res.status(409).json({ error: 'تم تقييم العميل بالفعل أو لم يكتمل التوصيل بعد' });
+        }
+
+        const customerFilter = updatedOrder.customerId
+            ? { _id: updatedOrder.customerId }
+            : { phone: updatedOrder.customerPhone };
+
+        const customer = await RiderCustomer.findOneAndUpdate(
+            customerFilter,
+            { $inc: { ratingSum: numStars, ratingCount: 1 } },
+            { new: true }
+        );
+        if (customer && customer.ratingCount > 0) {
+            customer.ratingAvg = Math.round((customer.ratingSum / customer.ratingCount) * 10) / 10;
+            await customer.save();
+        }
+
+        return res.status(200).json({ message: 'تم حفظ تقييم العميل بنجاح', order: updatedOrder });
+    } catch (error) {
+        console.error('riderRateCustomer Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ تقييم العميل' });
     }
 };
 

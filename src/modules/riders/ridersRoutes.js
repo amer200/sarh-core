@@ -12,6 +12,7 @@ import {
     getCustomerOrders,
     cancelCustomerOrder,
     customerCreateDispute,
+    customerRateRider,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -29,6 +30,7 @@ import {
     getMyOrders,
     claimOrder,
     updateOrderStatus,
+    riderRateCustomer,
     adminGetOverview,
     adminUpdateRiderStatus,
     adminUpdateCustomerStatus,
@@ -50,6 +52,7 @@ router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAd
 router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
 router.patch('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
 router.post('/customer/disputes', protectRiderCustomer, customerCreateDispute);
+router.post('/customer/orders/:orderId/rate', protectRiderCustomer, customerRateRider);
 
 // مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
 router.post('/public/estimate', publicEstimateFare);
@@ -74,6 +77,7 @@ router.get('/orders/available', protectRider, getAvailableOrders);
 router.get('/orders/mine', protectRider, getMyOrders);
 router.post('/orders/:orderId/claim', protectRider, claimOrder);
 router.patch('/orders/:orderId/status', protectRider, updateOrderStatus);
+router.post('/orders/:orderId/rate-customer', protectRider, riderRateCustomer);
 
 // مسارات لوحة الإدارة والتوزيع (Super Admin)
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);

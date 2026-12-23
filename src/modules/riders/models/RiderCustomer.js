@@ -52,7 +52,10 @@ const riderCustomerSchema = new mongoose.Schema({
     lastLoginAt: {
         type: Date,
         default: null
-    }
+    },
+    ratingSum: { type: Number, default: 0 },
+    ratingCount: { type: Number, default: 0 },
+    ratingAvg: { type: Number, default: 5.0 }
 }, { timestamps: true });
 
 export default mongoose.model('RiderCustomer', riderCustomerSchema);

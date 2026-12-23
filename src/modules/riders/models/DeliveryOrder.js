@@ -161,7 +161,18 @@ const deliveryOrderSchema = new mongoose.Schema({
     pickedUpAt: { type: Date, default: null },
     deliveredAt: { type: Date, default: null },
     cancelledAt: { type: Date, default: null },
-    cancelReason: { type: String, default: '' }
+    cancelReason: { type: String, default: '' },
+    customerRatingToRider: {
+        stars: { type: Number, min: 1, max: 5, default: null },
+        tags: { type: [String], default: [] },
+        comment: { type: String, default: '', trim: true },
+        ratedAt: { type: Date, default: null }
+    },
+    riderRatingToCustomer: {
+        stars: { type: Number, min: 1, max: 5, default: null },
+        comment: { type: String, default: '', trim: true },
+        ratedAt: { type: Date, default: null }
+    }
 }, { timestamps: true });
 
 deliveryOrderSchema.pre('save', function () {
