@@ -113,6 +113,13 @@ const getOrCreateCityConfig = async (city = 'aswan') => {
     let cfg = await RidersConfig.findOne({ city: normalizedCity });
     if (!cfg) {
         cfg = await RidersConfig.create({ city: normalizedCity });
+    } else if (
+        normalizedCity === 'aswan' &&
+        Array.isArray(cfg.zoneSurcharges) &&
+        cfg.zoneSurcharges.some((z) => z.name === 'صحاري' && Number(z.surcharge) === 30)
+    ) {
+        cfg.zoneSurcharges = cfg.zoneSurcharges.filter((z) => !(z.name === 'صحاري' && Number(z.surcharge) === 30));
+        await cfg.save();
     }
     return cfg;
 };
@@ -747,10 +754,21 @@ export const getMyOrders = async (req, res) => {
     }
 };
 
-// قبول أوردر ذري (Atomic Claim) — يمنع تضارب طيّارين في نفس الثانية
+// قبول أوردر ذري (Atomic Claim) — يمنع تضارب طيّارين في نفس الثانية + يمنع الطيّار من قبول أكثر من أوردر نشط
 export const claimOrder = async (req, res) => {
     try {
         const { orderId } = req.params;
+
+        const hasActiveOrder = await DeliveryOrder.exists({
+            riderId: req.rider._id,
+            status: { $in: ['accepted', 'picked_up'] }
+        });
+        if (hasActiveOrder) {
+            return res.status(409).json({
+                code: 'RIDER_HAS_ACTIVE_ORDER',
+                error: 'لديك أوردر نشط بالفعل! أنهِ توصيل الأوردر الحالي أولاً قبل قبول أوردر جديد.'
+            });
+        }
 
         const claimed = await DeliveryOrder.findOneAndUpdate(
             {

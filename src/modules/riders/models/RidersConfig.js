@@ -10,7 +10,6 @@ const zoneSurchargeSchema = new mongoose.Schema({
 }, { _id: false });
 
 const DEFAULT_ASWAN_SURCHARGES = [
-    { name: 'صحاري', lat: 24.0067, lng: 32.8511, radiusKm: 3.5, surcharge: 30 },
     { name: 'مطار أسوان', lat: 23.9644, lng: 32.8199, radiusKm: 4.0, surcharge: 50 }
 ];
 
