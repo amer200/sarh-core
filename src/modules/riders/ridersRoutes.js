@@ -2,8 +2,15 @@
 import express from 'express';
 import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 import { authRateLimiter } from '../../middlewares/security.js';
-import { protectRider } from './riderAuthMiddleware.js';
+import { protectRider, protectRiderCustomer, optionalRiderCustomer } from './riderAuthMiddleware.js';
 import {
+    registerRiderCustomer,
+    loginRiderCustomer,
+    getRiderCustomerProfile,
+    addCustomerAddress,
+    deleteCustomerAddress,
+    getCustomerOrders,
+    cancelCustomerOrder,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -19,6 +26,7 @@ import {
     updateOrderStatus,
     adminGetOverview,
     adminUpdateRiderStatus,
+    adminUpdateCustomerStatus,
     adminCreateOrder,
     adminCancelOrder,
     adminToggleBlockPhone,
@@ -27,9 +35,18 @@ import {
 
 const router = express.Router();
 
+// مسارات حساب العميل والمحل (RiderCustomer)
+router.post('/customer/register', authRateLimiter, registerRiderCustomer);
+router.post('/customer/login', authRateLimiter, loginRiderCustomer);
+router.get('/customer/me', protectRiderCustomer, getRiderCustomerProfile);
+router.post('/customer/addresses', protectRiderCustomer, addCustomerAddress);
+router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAddress);
+router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
+router.patch('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
+
 // مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
 router.post('/public/estimate', publicEstimateFare);
-router.post('/public/orders', authRateLimiter, publicCreateOrder);
+router.post('/public/orders', authRateLimiter, optionalRiderCustomer, publicCreateOrder);
 router.get('/public/orders/:trackingToken', publicTrackOrder);
 router.patch('/public/orders/:trackingToken/boost', publicBoostOrder);
 
@@ -50,6 +67,7 @@ router.patch('/orders/:orderId/status', protectRider, updateOrderStatus);
 // مسارات لوحة الإدارة والتوزيع (Super Admin)
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
+router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, adminUpdateCustomerStatus);
 router.post('/admin/orders', protect, requireSuperAdmin, adminCreateOrder);
 router.patch('/admin/orders/:orderId/cancel', protect, requireSuperAdmin, adminCancelOrder);
 router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockPhone);

@@ -73,6 +73,12 @@ const deliveryOrderSchema = new mongoose.Schema({
         type: coordsSchema,
         default: () => ({ lat: null, lng: null })
     },
+    customerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'RiderCustomer',
+        default: null,
+        index: true
+    },
     customerName: {
         type: String,
         default: '',

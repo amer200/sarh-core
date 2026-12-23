@@ -2,6 +2,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import Rider from './models/Rider.js';
+import RiderCustomer from './models/RiderCustomer.js';
 import DeliveryOrder from './models/DeliveryOrder.js';
 import RidersConfig from './models/RidersConfig.js';
 
@@ -123,6 +124,213 @@ const signRiderToken = (rider) => {
     );
 };
 
+const signRiderCustomerToken = (customer) => {
+    return jwt.sign(
+        {
+            type: 'RIDER_CUSTOMER',
+            customerId: String(customer._id),
+            city: customer.city
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '60d' }
+    );
+};
+
+// ==========================================
+// 0-أ. حساب العميل والمحل (RiderCustomer)
+// ==========================================
+export const registerRiderCustomer = async (req, res) => {
+    try {
+        const { name, phone, pin, accountType = 'customer', city = 'aswan' } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!name || !isValidEgyptianMobile(cleanPhone)) {
+            return res.status(400).json({ error: 'الاسم ورقم موبايل مصري صحيح (11 رقم) مطلوبان' });
+        }
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+
+        const cfg = await getOrCreateCityConfig(city);
+        if (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(cleanPhone)) {
+            return res.status(403).json({ error: 'عذراً، هذا الرقم محظور من التسجيل.' });
+        }
+
+        const existing = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (existing) {
+            return res.status(409).json({ error: 'رقم الموبايل مسجّل بالفعل — استخدم تسجيل الدخول' });
+        }
+
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        const customer = await RiderCustomer.create({
+            name: String(name).trim(),
+            phone: cleanPhone,
+            pinHash,
+            accountType: accountType === 'merchant' ? 'merchant' : 'customer',
+            city: String(city || 'aswan').toLowerCase().trim(),
+            lastLoginAt: new Date()
+        });
+
+        const token = signRiderCustomerToken(customer);
+        return res.status(201).json({
+            token,
+            customer: {
+                _id: customer._id,
+                name: customer.name,
+                phone: customer.phone,
+                accountType: customer.accountType,
+                savedAddresses: customer.savedAddresses,
+                status: customer.status
+            }
+        });
+    } catch (error) {
+        console.error('registerRiderCustomer Error:', error);
+        return res.status(500).json({ error: 'تعذر إنشاء الحساب حالياً' });
+    }
+};
+
+export const loginRiderCustomer = async (req, res) => {
+    try {
+        const { phone, pin } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+
+        if (!cleanPhone || !cleanPin) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم الموبايل والرقم السري (PIN)' });
+        }
+
+        const customer = await RiderCustomer.findOne({ phone: cleanPhone });
+        if (!customer) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الرقم السري غير صحيح' });
+        }
+
+        const valid = await bcrypt.compare(cleanPin, customer.pinHash);
+        if (!valid) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الرقم السري غير صحيح' });
+        }
+
+        if (customer.status === 'blocked') {
+            return res.status(403).json({ error: 'تم حظر هذا الحساب. يرجى التواصل مع الإدارة.' });
+        }
+
+        customer.lastLoginAt = new Date();
+        await customer.save();
+
+        const token = signRiderCustomerToken(customer);
+        return res.status(200).json({
+            token,
+            customer: {
+                _id: customer._id,
+                name: customer.name,
+                phone: customer.phone,
+                accountType: customer.accountType,
+                savedAddresses: customer.savedAddresses,
+                status: customer.status
+            }
+        });
+    } catch (error) {
+        console.error('loginRiderCustomer Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل الدخول حالياً' });
+    }
+};
+
+export const getRiderCustomerProfile = async (req, res) => {
+    return res.status(200).json({ customer: req.riderCustomer });
+};
+
+export const addCustomerAddress = async (req, res) => {
+    try {
+        const { label, address, coords } = req.body || {};
+        if (!label || !address) {
+            return res.status(400).json({ error: 'اسم العنوان والتفاصيل مطلوبان' });
+        }
+
+        const customer = await RiderCustomer.findByIdAndUpdate(
+            req.riderCustomer._id,
+            {
+                $push: {
+                    savedAddresses: {
+                        label: String(label).trim(),
+                        address: String(address).trim(),
+                        coords: coords?.lat ? { lat: Number(coords.lat), lng: Number(coords.lng) } : { lat: null, lng: null }
+                    }
+                }
+            },
+            { new: true }
+        ).select('-pinHash');
+
+        return res.status(200).json({ savedAddresses: customer.savedAddresses });
+    } catch (error) {
+        console.error('addCustomerAddress Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ العنوان' });
+    }
+};
+
+export const deleteCustomerAddress = async (req, res) => {
+    try {
+        const idx = Number(req.params.idx);
+        const customer = await RiderCustomer.findById(req.riderCustomer._id);
+        if (!customer || !Number.isInteger(idx) || idx < 0 || idx >= customer.savedAddresses.length) {
+            return res.status(400).json({ error: 'العنوان غير موجود' });
+        }
+        customer.savedAddresses.splice(idx, 1);
+        await customer.save();
+        return res.status(200).json({ savedAddresses: customer.savedAddresses });
+    } catch (error) {
+        console.error('deleteCustomerAddress Error:', error);
+        return res.status(500).json({ error: 'تعذر حذف العنوان' });
+    }
+};
+
+export const getCustomerOrders = async (req, res) => {
+    try {
+        const orders = await DeliveryOrder.find({
+            $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
+        })
+            .populate('riderId', 'name phone vehicleType')
+            .sort({ createdAt: -1 })
+            .limit(40)
+            .lean();
+
+        return res.status(200).json({ orders });
+    } catch (error) {
+        console.error('getCustomerOrders Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل طلباتك' });
+    }
+};
+
+export const cancelCustomerOrder = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const cancelled = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+                status: 'pending',
+                riderId: null
+            },
+            {
+                $set: {
+                    status: 'cancelled',
+                    cancelledAt: new Date(),
+                    cancelReason: 'تم الإلغاء من العميل قبل قبول الطيّار'
+                }
+            },
+            { new: true }
+        );
+
+        if (!cancelled) {
+            return res.status(409).json({ error: 'لا يمكن إلغاء الطلب لأنه تم قبوله من طيّار بالفعل أو لم يعد متاحاً' });
+        }
+
+        return res.status(200).json({ order: cancelled });
+    } catch (error) {
+        console.error('cancelCustomerOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إلغاء الطلب' });
+    }
+};
+
 // ==========================================
 // 0. مسارات العميل والمحل العامة (/public/*)
 // ==========================================
@@ -157,7 +365,11 @@ export const publicCreateOrder = async (req, res) => {
             paymentMethod = 'cash_on_delivery'
         } = req.body || {};
 
-        const cleanPhone = normalizePhone(customerPhone);
+        if (req.riderCustomer && req.riderCustomer.status === 'blocked') {
+            return res.status(403).json({ error: 'تم حظر حسابك من إنشاء طلبات جديدة. تواصل مع الإدارة.' });
+        }
+
+        const cleanPhone = normalizePhone(req.riderCustomer?.phone || customerPhone);
         if (!isValidEgyptianMobile(cleanPhone)) {
             return res.status(400).json({ error: 'يرجى إدخال رقم موبايل مصري صحيح (11 رقم يبدأ بـ 010/011/012/015)' });
         }
@@ -173,7 +385,8 @@ export const publicCreateOrder = async (req, res) => {
         }
 
         // 2) منع الإغراق: الزبون العادي مسموح له بأوردر واحد نشط فقط
-        const normalizedRequester = requesterType === 'merchant' ? 'merchant' : 'customer';
+        const effectiveRequester = req.riderCustomer?.accountType || requesterType;
+        const normalizedRequester = effectiveRequester === 'merchant' ? 'merchant' : 'customer';
         if (normalizedRequester === 'customer') {
             const activeCount = await DeliveryOrder.countDocuments({
                 customerPhone: cleanPhone,
@@ -216,7 +429,8 @@ export const publicCreateOrder = async (req, res) => {
             dropoffAddress: String(dropoffAddress).trim(),
             dropoffMapsUrl: buildMapsFromCoords(dropoffCoords),
             dropoffCoords: dropoffCoords?.lat ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) } : { lat: null, lng: null },
-            customerName: String(customerName || '').trim(),
+            customerId: req.riderCustomer ? req.riderCustomer._id : null,
+            customerName: String(customerName || req.riderCustomer?.name || '').trim(),
             customerPhone: cleanPhone,
             notes: String(notes || '').trim(),
             distanceKm: estimate.distanceKm,
@@ -612,23 +826,39 @@ export const updateOrderStatus = async (req, res) => {
 export const adminGetOverview = async (req, res) => {
     try {
         const city = String(req.query.city || 'aswan').toLowerCase().trim();
-        const [riders, orders, config] = await Promise.all([
+        const [riders, orders, config, rawCustomers] = await Promise.all([
             Rider.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean(),
             DeliveryOrder.find({ city }).populate('riderId', 'name phone').sort({ createdAt: -1 }).limit(100).lean(),
-            getOrCreateCityConfig(city)
+            getOrCreateCityConfig(city),
+            RiderCustomer.find({ city }).select('-pinHash').sort({ createdAt: -1 }).limit(100).lean()
         ]);
+
+        const customers = rawCustomers.map((c) => {
+            const cOrders = orders.filter(
+                (o) => (o.customerId && String(o.customerId) === String(c._id)) || o.customerPhone === c.phone
+            );
+            return {
+                ...c,
+                orderStats: {
+                    total: cOrders.length,
+                    delivered: cOrders.filter((o) => o.status === 'delivered').length,
+                    cancelled: cOrders.filter((o) => o.status === 'cancelled').length
+                }
+            };
+        });
 
         const stats = {
             totalRiders: riders.length,
             pendingRiders: riders.filter((r) => r.status === 'pending_approval').length,
             activeRiders: riders.filter((r) => r.status === 'active').length,
             onlineRiders: riders.filter((r) => r.status === 'active' && r.isOnline).length,
+            totalCustomers: customers.length,
             pendingOrders: orders.filter((o) => o.status === 'pending').length,
             activeOrders: orders.filter((o) => ['accepted', 'picked_up'].includes(o.status)).length,
             deliveredOrders: orders.filter((o) => o.status === 'delivered').length
         };
 
-        return res.status(200).json({ city, stats, config, riders, orders });
+        return res.status(200).json({ city, stats, config, riders, orders, customers });
     } catch (error) {
         console.error('adminGetOverview Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل بيانات لوحة التوزيع' });
@@ -765,6 +995,37 @@ export const adminToggleBlockPhone = async (req, res) => {
     } catch (error) {
         console.error('adminToggleBlockPhone Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث قائمة الحظر' });
+    }
+};
+
+export const adminUpdateCustomerStatus = async (req, res) => {
+    try {
+        const { customerId } = req.params;
+        const { status } = req.body || {};
+        if (!['active', 'blocked'].includes(status)) {
+            return res.status(400).json({ error: 'حالة غير صالحة' });
+        }
+
+        const customer = await RiderCustomer.findByIdAndUpdate(
+            customerId,
+            { $set: { status } },
+            { new: true }
+        ).select('-pinHash');
+
+        if (!customer) {
+            return res.status(404).json({ error: 'حساب العميل غير موجود' });
+        }
+
+        // مزامنة رقم العميل مع قائمة حظر الأرقام
+        const blockUpdate = status === 'blocked'
+            ? { $addToSet: { blockedPhones: customer.phone } }
+            : { $pull: { blockedPhones: customer.phone } };
+        await RidersConfig.findOneAndUpdate({ city: customer.city || 'aswan' }, blockUpdate, { upsert: true });
+
+        return res.status(200).json({ customer });
+    } catch (error) {
+        console.error('adminUpdateCustomerStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث حالة العميل' });
     }
 };
 
