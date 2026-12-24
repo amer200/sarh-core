@@ -84,6 +84,14 @@ const deliveryOrderSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
+    stuckAlertSentAt: {
+        type: Date,
+        default: null
+    },
+    selfDeliveredByMerchant: {
+        type: Boolean,
+        default: false
+    },
     pickupAddress: {
         type: String,
         required: [true, 'عنوان الاستلام مطلوب'],

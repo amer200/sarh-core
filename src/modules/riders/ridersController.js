@@ -1617,6 +1617,17 @@ const countFreeOnlineRiders = async (city = 'aswan') => {
     return Math.max(0, freeCount - pendingPrepCount);
 };
 
+const sendTelegramAlert = (text) => {
+    const botToken = process.env.TELEGRAM_ALERT_BOT_TOKEN;
+    const chatId = process.env.TELEGRAM_ALERT_CHAT_ID;
+    if (!botToken || !chatId) return;
+    fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' })
+    }).catch(() => {});
+};
+
 const expireStaleMerchantOrders = async () => {
     const cutoff = new Date(Date.now() - 7 * 60 * 1000);
     await DeliveryOrder.updateMany(
@@ -1634,6 +1645,27 @@ const expireStaleMerchantOrders = async () => {
             }
         }
     ).catch(() => {});
+
+    // إشعار طوارئ على تليجرام لأي أوردر مطعم جاهز ومعلق > 5 دقائق بدون كابتن (مرة واحدة فقط)
+    const stuckCutoff = new Date(Date.now() - 5 * 60 * 1000);
+    const stuckOrders = await DeliveryOrder.find({
+        status: 'pending',
+        riderId: null,
+        merchantStatus: 'ready',
+        stuckAlertSentAt: null,
+        dispatchAt: { $lte: stuckCutoff }
+    }).limit(5);
+    for (const o of stuckOrders) {
+        o.stuckAlertSentAt = new Date();
+        await o.save().catch(() => {});
+        sendTelegramAlert(
+            `🚨 <b>تنبيه طوارئ SARH Go</b>\n` +
+            `أوردر مطعم جاهز ومعلق > 5 دقائق بدون كابتن!\n` +
+            `• الكود: <code>${o.orderCode}</code>\n` +
+            `• المطعم: ${o.merchantName || 'مطعم'}\n` +
+            `• التوصيل: ${o.deliveryFee} ج.م | العميل: ${o.customerPhone}`
+        );
+    }
 };
 
 export const publicGetMerchants = async (req, res) => {
@@ -1861,6 +1893,20 @@ export const merchantOrderAction = async (req, res) => {
         } else if (action === 'ready_for_rider' || action === 'accept_and_dispatch') {
             order.merchantStatus = 'ready';
             order.dispatchAt = new Date();
+        } else if (action === 'self_deliver') {
+            if (order.riderId) {
+                return res.status(409).json({ error: 'تم قبول الطلب من كابتن بالفعل' });
+            }
+            order.merchantStatus = 'ready';
+            order.status = 'picked_up';
+            order.selfDeliveredByMerchant = true;
+            order.pickedUpAt = new Date();
+        } else if (action === 'self_delivered') {
+            if (!order.selfDeliveredByMerchant) {
+                return res.status(400).json({ error: 'هذا الطلب ليس قيد التوصيل بدليفري المطعم' });
+            }
+            order.status = 'delivered';
+            order.deliveredAt = new Date();
         } else if (action === 'reject') {
             order.merchantStatus = 'rejected';
             order.status = 'cancelled';
@@ -2067,6 +2113,30 @@ export const adminReleaseOrder = async (req, res) => {
     } catch (error) {
         console.error('adminReleaseOrder Error:', error);
         return res.status(500).json({ error: 'تعذر فك الأوردر' });
+    }
+};
+
+export const adminAssignOrder = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { riderId } = req.body || {};
+        if (!riderId) return res.status(400).json({ error: 'يرجى اختيار الكابتن أولاً' });
+
+        const rider = await Rider.findOne({ _id: riderId, status: 'active' });
+        if (!rider) return res.status(404).json({ error: 'الكابتن غير موجود أو غير مفعّل' });
+
+        const order = await DeliveryOrder.findOneAndUpdate(
+            { _id: orderId, status: 'pending', riderId: null },
+            { $set: { status: 'accepted', riderId: rider._id, acceptedAt: new Date() } },
+            { new: true }
+        );
+        if (!order) {
+            return res.status(409).json({ error: 'تعذر التوجيه — الأوردر تم قبوله أو لم يعد متاحاً' });
+        }
+        return res.status(200).json({ message: `تم توجيه الأوردر مباشرة إلى الكابتن «${rider.name}» ✅`, order });
+    } catch (error) {
+        console.error('adminAssignOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر توجيه الأوردر' });
     }
 };
 
