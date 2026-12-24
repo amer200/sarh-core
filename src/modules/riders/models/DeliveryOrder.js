@@ -84,6 +84,10 @@ const deliveryOrderSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
+    paymentProofImage: {
+        type: String,
+        default: ''
+    },
     stuckAlertSentAt: {
         type: Date,
         default: null
