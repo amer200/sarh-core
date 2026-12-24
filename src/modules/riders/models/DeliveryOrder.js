@@ -67,6 +67,18 @@ const deliveryOrderSchema = new mongoose.Schema({
         default: 'none',
         index: true
     },
+    prepMinutes: {
+        type: Number,
+        default: 0
+    },
+    dispatchAt: {
+        type: Date,
+        default: null
+    },
+    riderArrivedAt: {
+        type: Date,
+        default: null
+    },
     pickupAddress: {
         type: String,
         required: [true, 'عنوان الاستلام مطلوب'],
