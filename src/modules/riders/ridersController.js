@@ -487,6 +487,7 @@ export const getCustomerOrders = async (req, res) => {
             $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
         })
             .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
+            .populate('merchantId', 'name instapayHandle walletPhone')
             .sort({ createdAt: -1 })
             .limit(40)
             .lean();
@@ -1646,6 +1647,24 @@ const expireStaleMerchantOrders = async () => {
         }
     ).catch(() => {});
 
+    // إلغاء تلقائي لطلبات الدفع المسبق التي لم يُرفع إثباتها خلال 10 دقائق من موافقة المطعم
+    const payCutoff = new Date(Date.now() - 10 * 60 * 1000);
+    await DeliveryOrder.updateMany(
+        {
+            status: 'pending',
+            merchantStatus: 'awaiting_payment',
+            paymentRequestedAt: { $lte: payCutoff }
+        },
+        {
+            $set: {
+                status: 'cancelled',
+                merchantStatus: 'rejected',
+                cancelledAt: new Date(),
+                cancelReason: 'انتهت مهلة التحويل المسبق (10 دقائق)'
+            }
+        }
+    ).catch(() => {});
+
     // إشعار طوارئ على تليجرام لأي أوردر مطعم جاهز ومعلق > 5 دقائق بدون كابتن (مرة واحدة فقط)
     const stuckCutoff = new Date(Date.now() - 5 * 60 * 1000);
     const stuckOrders = await DeliveryOrder.find({
@@ -1758,10 +1777,7 @@ export const customerCreateMerchantOrder = async (req, res) => {
             cleanProofImage = rawProof;
         }
         const hasMerchantOnlinePay = Boolean(merchant.instapayHandle || merchant.walletPhone);
-
-        if (cleanPayMethod === 'prepaid' && !cleanPayRef && !cleanProofImage) {
-            return res.status(400).json({ error: 'يرجى رفع سكرين شوت التحويل أو إدخال رقم المرجع لتأكيد الدفع المسبق.' });
-        }
+        // في دورة «الموافقة أولاً ثم التحويل»: لا نطلب إثبات التحويل عند إنشاء الطلب — يُرفع بعد موافقة المطعم (awaiting_payment)
 
         // قاعدة الأمان فوق 300 ج.م: للعميل الجديد (< 2 أوردر مكتمل) أو التقييم المنخفض (< 3.5)
         if (itemsTotal > 300) {
@@ -1887,6 +1903,48 @@ export const getMerchantOrders = async (req, res) => {
     }
 };
 
+export const customerSubmitPaymentProof = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { paymentReference = '', paymentProofImage = '' } = req.body || {};
+        const cleanRef = String(paymentReference || '').trim();
+        const rawProof = String(paymentProofImage || '').trim();
+        let cleanProof = '';
+        if (rawProof) {
+            if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawProof) || rawProof.length > 350000) {
+                return res.status(400).json({ error: 'صورة إثبات التحويل غير صالحة أو حجمها كبير جداً' });
+            }
+            cleanProof = rawProof;
+        }
+        if (!cleanRef && !cleanProof) {
+            return res.status(400).json({ error: 'يرجى رفع سكرين شوت التحويل أو إدخال رقم المرجع' });
+        }
+
+        const order = await DeliveryOrder.findOne({
+            _id: orderId,
+            $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+            status: 'pending',
+            merchantStatus: 'awaiting_payment'
+        });
+        if (!order) {
+            return res.status(404).json({ error: 'الطلب غير موجود أو لم يعد بانتظار التحويل' });
+        }
+
+        order.paymentReference = cleanRef;
+        order.paymentProofImage = cleanProof;
+        order.merchantStatus = 'payment_submitted';
+        await order.save();
+
+        return res.status(200).json({
+            message: 'تم إرسال إثبات التحويل للمطعم — سيبدأ التجهيز فور المراجعة ✅',
+            order
+        });
+    } catch (error) {
+        console.error('customerSubmitPaymentProof Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال إثبات التحويل' });
+    }
+};
+
 export const merchantOrderAction = async (req, res) => {
     try {
         const { orderId } = req.params;
@@ -1899,6 +1957,16 @@ export const merchantOrderAction = async (req, res) => {
             order.merchantStatus = 'preparing';
             order.prepMinutes = mins;
             // ينزل للطيّارين أوتوماتيك قبل انتهاء التجهيز بـ 5 دقايق
+            order.dispatchAt = new Date(Date.now() + Math.max(0, mins - 5) * 60 * 1000);
+        } else if (action === 'request_payment') {
+            const mins = Math.max(5, Math.min(60, Number(prepMinutes) || 15));
+            order.merchantStatus = 'awaiting_payment';
+            order.prepMinutes = mins;
+            order.paymentRequestedAt = new Date();
+        } else if (action === 'confirm_payment_prepare') {
+            const mins = Math.max(5, Math.min(60, Number(prepMinutes || order.prepMinutes) || 15));
+            order.merchantStatus = 'preparing';
+            order.prepMinutes = mins;
             order.dispatchAt = new Date(Date.now() + Math.max(0, mins - 5) * 60 * 1000);
         } else if (action === 'ready_for_rider' || action === 'accept_and_dispatch') {
             order.merchantStatus = 'ready';

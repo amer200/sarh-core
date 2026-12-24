@@ -26,6 +26,7 @@ import {
     customerRateRider,
     publicGetMerchants,
     customerCreateMerchantOrder,
+    customerSubmitPaymentProof,
     loginRiderMerchant,
     getMerchantOrders,
     merchantOrderAction,
@@ -113,6 +114,7 @@ router.post('/orders/:orderId/rate-customer', protectRider, riderRateCustomer);
 // مسارات دليل المطاعم والمحلات وشاشة المطعم
 router.get('/public/merchants', publicGetMerchants);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
+router.patch('/customer/orders/:orderId/payment-proof', protectRiderCustomer, customerSubmitPaymentProof);
 router.post('/merchant/login', authRateLimiter, loginRiderMerchant);
 router.get('/merchant/orders', protectRiderMerchant, getMerchantOrders);
 router.patch('/merchant/orders/:orderId/action', protectRiderMerchant, merchantOrderAction);
