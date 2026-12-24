@@ -64,7 +64,12 @@ import {
     adminAssignOrder,
     adminResetPin,
     adminToggleBlockPhone,
-    adminUpdateConfig
+    adminUpdateConfig,
+    publicGetApprovedPlaces,
+    publicLogPlaceSearch,
+    publicSuggestPlace,
+    adminGetPlacesIntel,
+    adminUpdatePlaceStatus
 } from './ridersController.js';
 
 const router = express.Router();
@@ -113,6 +118,9 @@ router.post('/orders/:orderId/rate-customer', protectRider, riderRateCustomer);
 
 // مسارات دليل المطاعم والمحلات وشاشة المطعم
 router.get('/public/merchants', publicGetMerchants);
+router.get('/public/places', publicGetApprovedPlaces);
+router.post('/public/places/search-log', publicLogPlaceSearch);
+router.post('/public/places/suggest', riderOrderRateLimiter, publicSuggestPlace);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
 router.patch('/customer/orders/:orderId/payment-proof', protectRiderCustomer, customerSubmitPaymentProof);
 router.post('/merchant/login', authRateLimiter, loginRiderMerchant);
@@ -135,5 +143,7 @@ router.patch('/admin/orders/:orderId/assign', protect, requireSuperAdmin, adminA
 router.patch('/admin/reset-pin', protect, requireSuperAdmin, adminResetPin);
 router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockPhone);
 router.patch('/admin/config', protect, requireSuperAdmin, adminUpdateConfig);
+router.get('/admin/places-intel', protect, requireSuperAdmin, adminGetPlacesIntel);
+router.patch('/admin/places/:placeId/status', protect, requireSuperAdmin, adminUpdatePlaceStatus);
 
 export default router;
