@@ -74,7 +74,7 @@ const roundUpToStep = (val, step = 5) => {
 const computeFareEstimate = async (cfg, pickupCoords, dropoffCoords) => {
     const { distanceKm, source } = await calculateRouteDistanceKm(pickupCoords, dropoffCoords);
     const pricePerKm = Number(cfg.pricePerKm ?? 10);
-    const baseMin = Number(cfg.minDeliveryFee ?? 35);
+    const baseMin = Number(cfg.minDeliveryFee ?? 30);
     const roundStep = Number(cfg.roundStep ?? 5);
 
     let surchargeAmount = 0;
@@ -1138,7 +1138,7 @@ export const adminCreateOrder = async (req, res) => {
         }
 
         const cfg = await getOrCreateCityConfig(city);
-        const finalDeliveryFee = Number(deliveryFee ?? cfg.minDeliveryFee ?? 35);
+        const finalDeliveryFee = Number(deliveryFee ?? cfg.minDeliveryFee ?? 30);
         const finalPlatformFee = Number(platformFee ?? cfg.defaultPlatformFee ?? 0);
 
         const order = await DeliveryOrder.create({
@@ -1152,7 +1152,7 @@ export const adminCreateOrder = async (req, res) => {
             customerName: String(customerName || '').trim(),
             customerPhone: normalizePhone(customerPhone),
             notes: String(notes || '').trim(),
-            minDeliveryFee: cfg.minDeliveryFee ?? 35,
+            minDeliveryFee: cfg.minDeliveryFee ?? 30,
             orderAmount: Math.max(0, Number(orderAmount) || 0),
             deliveryFee: Math.max(0, finalDeliveryFee),
             platformFee: Math.max(0, finalPlatformFee),
@@ -2156,7 +2156,7 @@ export const adminUpdateConfig = async (req, res) => {
             updates.pricePerKm = Math.max(1, Number(req.body.pricePerKm) || 10);
         }
         if (req.body?.minDeliveryFee !== undefined) {
-            updates.minDeliveryFee = Math.max(5, Number(req.body.minDeliveryFee) || 35);
+            updates.minDeliveryFee = Math.max(5, Number(req.body.minDeliveryFee) || 30);
         }
         if (req.body?.roundStep !== undefined) {
             updates.roundStep = Math.max(1, Number(req.body.roundStep) || 5);
