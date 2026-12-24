@@ -63,9 +63,13 @@ const deliveryOrderSchema = new mongoose.Schema({
     },
     merchantStatus: {
         type: String,
-        enum: ['none', 'pending_merchant', 'preparing', 'ready', 'rejected'],
+        enum: ['none', 'pending_merchant', 'awaiting_payment', 'payment_submitted', 'preparing', 'ready', 'rejected'],
         default: 'none',
         index: true
+    },
+    paymentRequestedAt: {
+        type: Date,
+        default: null
     },
     prepMinutes: {
         type: Number,
