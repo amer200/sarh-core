@@ -1696,7 +1696,8 @@ export const customerCreateMerchantOrder = async (req, res) => {
             notes = '',
             deliveryFee,
             paymentMethod = 'cash_on_delivery',
-            paymentReference = ''
+            paymentReference = '',
+            paymentProofImage = ''
         } = req.body || {};
 
         if (!merchantId || !dropoffAddress) {
@@ -1748,10 +1749,18 @@ export const customerCreateMerchantOrder = async (req, res) => {
         const itemsTotal = cleanItems.reduce((sum, i) => sum + i.price * i.qty, 0);
         const cleanPayMethod = paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery';
         const cleanPayRef = String(paymentReference || '').trim();
+        const rawProof = String(paymentProofImage || '').trim();
+        let cleanProofImage = '';
+        if (rawProof) {
+            if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawProof) || rawProof.length > 350000) {
+                return res.status(400).json({ error: 'صورة إثبات التحويل غير صالحة أو حجمها كبير جداً' });
+            }
+            cleanProofImage = rawProof;
+        }
         const hasMerchantOnlinePay = Boolean(merchant.instapayHandle || merchant.walletPhone);
 
-        if (cleanPayMethod === 'prepaid' && !cleanPayRef) {
-            return res.status(400).json({ error: 'يرجى إدخال رقم المرجع أو الرقم المحوّل منه لتأكيد الدفع المسبق.' });
+        if (cleanPayMethod === 'prepaid' && !cleanPayRef && !cleanProofImage) {
+            return res.status(400).json({ error: 'يرجى رفع سكرين شوت التحويل أو إدخال رقم المرجع لتأكيد الدفع المسبق.' });
         }
 
         // قاعدة الأمان فوق 300 ج.م: للعميل الجديد (< 2 أوردر مكتمل) أو التقييم المنخفض (< 3.5)
@@ -1813,7 +1822,8 @@ export const customerCreateMerchantOrder = async (req, res) => {
             deliveryFee: Math.round(finalFee),
             platformFee: Math.max(0, Number(cfg.defaultPlatformFee || 0)),
             paymentMethod: cleanPayMethod,
-            paymentReference: cleanPayMethod === 'prepaid' ? cleanPayRef : ''
+            paymentReference: cleanPayMethod === 'prepaid' ? cleanPayRef : '',
+            paymentProofImage: cleanPayMethod === 'prepaid' ? cleanProofImage : ''
         });
 
         return res.status(201).json({
