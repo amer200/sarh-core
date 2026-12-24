@@ -55,6 +55,16 @@ const riderMerchantSchema = new mongoose.Schema({
         default: true,
         index: true
     },
+    instapayHandle: {
+        type: String,
+        default: '',
+        trim: true
+    },
+    walletPhone: {
+        type: String,
+        default: '',
+        trim: true
+    },
     menu: {
         type: [menuItemSchema],
         default: []

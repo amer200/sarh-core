@@ -79,6 +79,11 @@ const deliveryOrderSchema = new mongoose.Schema({
         type: Date,
         default: null
     },
+    paymentReference: {
+        type: String,
+        default: '',
+        trim: true
+    },
     pickupAddress: {
         type: String,
         required: [true, 'عنوان الاستلام مطلوب'],
