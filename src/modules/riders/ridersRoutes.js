@@ -1,8 +1,15 @@
 // src/modules/riders/ridersRoutes.js
 import express from 'express';
 import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
-import { authRateLimiter } from '../../middlewares/security.js';
+import { authRateLimiter, createRateLimiter } from '../../middlewares/security.js';
 import { protectRider, protectRiderCustomer, optionalRiderCustomer } from './riderAuthMiddleware.js';
+
+const riderOrderRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 120,
+    keyPrefix: 'rider_orders',
+    message: 'تم تجاوز الحد المسموح من الطلبات حالياً، يرجى المحاولة بعد قليل'
+});
 import {
     requestCustomerRegisterOtp,
     requestCustomerResetPinOtp,
@@ -64,7 +71,7 @@ router.post('/customer/orders/:orderId/rate', protectRiderCustomer, customerRate
 
 // مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
 router.post('/public/estimate', publicEstimateFare);
-router.post('/public/orders', authRateLimiter, optionalRiderCustomer, publicCreateOrder);
+router.post('/public/orders', riderOrderRateLimiter, optionalRiderCustomer, publicCreateOrder);
 router.get('/public/orders/:trackingToken', publicTrackOrder);
 router.patch('/public/orders/:trackingToken/boost', publicBoostOrder);
 
