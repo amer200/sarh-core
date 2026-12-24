@@ -49,6 +49,8 @@ import {
     getMyOrders,
     claimOrder,
     updateOrderStatus,
+    riderArrivedAtPickup,
+    riderReleaseMerchantDelay,
     riderRateCustomer,
     adminGetOverview,
     adminUpdateRiderStatus,
@@ -100,6 +102,8 @@ router.get('/orders/available', protectRider, getAvailableOrders);
 router.get('/orders/mine', protectRider, getMyOrders);
 router.post('/orders/:orderId/claim', protectRider, claimOrder);
 router.patch('/orders/:orderId/status', protectRider, updateOrderStatus);
+router.patch('/orders/:orderId/arrived', protectRider, riderArrivedAtPickup);
+router.patch('/orders/:orderId/merchant-delay', protectRider, riderReleaseMerchantDelay);
 router.post('/orders/:orderId/rate-customer', protectRider, riderRateCustomer);
 
 // مسارات دليل المطاعم والمحلات وشاشة المطعم

@@ -58,6 +58,10 @@ const riderMerchantSchema = new mongoose.Schema({
     menu: {
         type: [menuItemSchema],
         default: []
+    },
+    delayStrikes: {
+        type: Number,
+        default: 0
     }
 }, { timestamps: true });
 

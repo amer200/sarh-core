@@ -911,13 +911,17 @@ export const updateFcmToken = async (req, res) => {
 // ==========================================
 export const getAvailableOrders = async (req, res) => {
     try {
+        const now = new Date();
         const orders = await DeliveryOrder.find({
             city: req.rider.city,
             status: 'pending',
             riderId: null,
-            merchantStatus: { $in: ['none', 'ready', null] }
+            $or: [
+                { merchantStatus: { $in: ['none', 'ready', null] } },
+                { merchantStatus: 'preparing', dispatchAt: { $lte: now } }
+            ]
         })
-            .select('orderCode merchantName pickupAddress dropoffAddress orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt items freeTextOrder')
+            .select('orderCode merchantName merchantStatus prepMinutes dispatchAt pickupAddress dropoffAddress orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt items freeTextOrder')
             .populate('customerId', 'ratingAvg ratingCount')
             .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
             .limit(30)
@@ -1585,14 +1589,32 @@ const signRiderMerchantToken = (merchant) =>
         { expiresIn: '60d' }
     );
 
+const countFreeOnlineRiders = async (city = 'aswan') => {
+    const normalizedCity = String(city || 'aswan').toLowerCase().trim();
+    const busyRiderIds = await DeliveryOrder.distinct('riderId', {
+        city: normalizedCity,
+        status: { $in: ['accepted', 'picked_up'] },
+        riderId: { $ne: null }
+    });
+    return Rider.countDocuments({
+        city: normalizedCity,
+        status: 'active',
+        isOnline: true,
+        _id: { $nin: busyRiderIds }
+    });
+};
+
 export const publicGetMerchants = async (req, res) => {
     try {
         const city = String(req.query.city || 'aswan').toLowerCase().trim();
-        const merchants = await RiderMerchant.find({ city, isActive: true })
-            .select('-pinHash')
-            .sort({ isOpen: -1, createdAt: -1 })
-            .lean();
-        return res.status(200).json({ merchants });
+        const [merchants, freeOnlineRiders] = await Promise.all([
+            RiderMerchant.find({ city, isActive: true })
+                .select('-pinHash')
+                .sort({ isOpen: -1, createdAt: -1 })
+                .lean(),
+            countFreeOnlineRiders(city)
+        ]);
+        return res.status(200).json({ merchants, freeOnlineRiders });
     } catch (error) {
         console.error('publicGetMerchants Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل قائمة المطاعم والمحلات' });
@@ -1627,6 +1649,15 @@ export const customerCreateMerchantOrder = async (req, res) => {
         const merchant = await RiderMerchant.findById(merchantId);
         if (!merchant || !merchant.isActive || !merchant.isOpen) {
             return res.status(400).json({ error: 'عذراً، هذا المحل مغلق حالياً' });
+        }
+
+        // خط الدفاع #1 (Zero-Rider Guard): منع الطلب لو مفيش كابتن متاح حالياً
+        const freeOnlineRiders = await countFreeOnlineRiders(merchant.city || 'aswan');
+        if (freeOnlineRiders <= 0) {
+            return res.status(503).json({
+                code: 'NO_RIDERS_AVAILABLE',
+                error: 'كل الكباتن في مشاوير حالياً — جرّب بعد دقائق قليلة.'
+            });
         }
 
         const cfg = await getOrCreateCityConfig(merchant.city || 'aswan');
@@ -1705,12 +1736,15 @@ export const loginRiderMerchant = async (req, res) => {
 
 export const getMerchantOrders = async (req, res) => {
     try {
-        const orders = await DeliveryOrder.find({ merchantId: req.riderMerchant._id })
-            .populate('riderId', 'name phone')
-            .sort({ createdAt: -1 })
-            .limit(50)
-            .lean();
-        return res.status(200).json({ merchant: req.riderMerchant, orders });
+        const [orders, freeOnlineRiders] = await Promise.all([
+            DeliveryOrder.find({ merchantId: req.riderMerchant._id })
+                .populate('riderId', 'name phone')
+                .sort({ createdAt: -1 })
+                .limit(50)
+                .lean(),
+            countFreeOnlineRiders(req.riderMerchant.city || 'aswan')
+        ]);
+        return res.status(200).json({ merchant: req.riderMerchant, orders, freeOnlineRiders });
     } catch (error) {
         console.error('getMerchantOrders Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل طلبات المحل' });
@@ -1720,14 +1754,19 @@ export const getMerchantOrders = async (req, res) => {
 export const merchantOrderAction = async (req, res) => {
     try {
         const { orderId } = req.params;
-        const { action } = req.body || {};
+        const { action, prepMinutes = 15 } = req.body || {};
         const order = await DeliveryOrder.findOne({ _id: orderId, merchantId: req.riderMerchant._id });
         if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
 
         if (action === 'accept_prepare') {
+            const mins = Math.max(5, Math.min(60, Number(prepMinutes) || 15));
             order.merchantStatus = 'preparing';
-        } else if (action === 'accept_and_dispatch' || action === 'ready_for_rider') {
+            order.prepMinutes = mins;
+            // ينزل للطيّارين أوتوماتيك قبل انتهاء التجهيز بـ 5 دقايق
+            order.dispatchAt = new Date(Date.now() + Math.max(0, mins - 5) * 60 * 1000);
+        } else if (action === 'ready_for_rider' || action === 'accept_and_dispatch') {
             order.merchantStatus = 'ready';
+            order.dispatchAt = new Date();
         } else if (action === 'reject') {
             order.merchantStatus = 'rejected';
             order.status = 'cancelled';
@@ -1742,6 +1781,69 @@ export const merchantOrderAction = async (req, res) => {
     } catch (error) {
         console.error('merchantOrderAction Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث حالة الطلب' });
+    }
+};
+
+export const riderArrivedAtPickup = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { lat, lng } = req.body || {};
+        const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id, status: 'accepted' });
+        if (!order) return res.status(404).json({ error: 'الأوردر غير موجود أو غير مسند إليك' });
+
+        // تحقق اختياري من القرب الجغرافي (~450م لتفادي دقة GPS) إذا كانت الإحداثيات متوفرة
+        if (
+            Number.isFinite(Number(lat)) &&
+            Number.isFinite(Number(lng)) &&
+            order.pickupCoords?.lat &&
+            order.pickupCoords?.lng
+        ) {
+            const distKm = haversineKm(Number(lat), Number(lng), Number(order.pickupCoords.lat), Number(order.pickupCoords.lng));
+            if (distKm > 0.45) {
+                return res.status(400).json({ error: 'يرجى الاقتراب من موقع المطعم أولاً قبل تسجيل الوصول' });
+            }
+        }
+
+        if (!order.riderArrivedAt) {
+            order.riderArrivedAt = new Date();
+            await order.save();
+        }
+        return res.status(200).json({ order });
+    } catch (error) {
+        console.error('riderArrivedAtPickup Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل الوصول للمطعم' });
+    }
+};
+
+export const riderReleaseMerchantDelay = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id, status: 'accepted' });
+        if (!order) return res.status(404).json({ error: 'الأوردر غير موجود' });
+        if (!order.riderArrivedAt) {
+            return res.status(400).json({ error: 'اضغط «وصلت المطعم» أولاً لبدء عدّاد الانتظار' });
+        }
+
+        const elapsedMins = (Date.now() - new Date(order.riderArrivedAt).getTime()) / 60000;
+        if (elapsedMins < 10) {
+            return res.status(400).json({ error: `يتبقى ${Math.ceil(10 - elapsedMins)} دقيقة قبل تفعيل الاعتذار بدون ضرر` });
+        }
+
+        const merchantId = order.merchantId;
+        order.status = 'pending';
+        order.riderId = null;
+        order.acceptedAt = null;
+        order.riderArrivedAt = null;
+        await order.save();
+
+        if (merchantId) {
+            await RiderMerchant.findByIdAndUpdate(merchantId, { $inc: { delayStrikes: 1 } });
+        }
+
+        return res.status(200).json({ message: 'تم الاعتذار عن الأوردر بدون أي ضرر على تقييمك وتم تسجيل التأخير على المطعم.' });
+    } catch (error) {
+        console.error('riderReleaseMerchantDelay Error:', error);
+        return res.status(500).json({ error: 'تعذر تنفيذ الاعتذار' });
     }
 };
 
