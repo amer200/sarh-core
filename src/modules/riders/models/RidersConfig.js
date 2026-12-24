@@ -33,7 +33,7 @@ const ridersConfigSchema = new mongoose.Schema({
     },
     defaultDeliveryFee: {
         type: Number,
-        default: 35,
+        default: 30,
         min: 0
     },
     // محرك التسعير الموحد للموتوسيكل
@@ -44,7 +44,7 @@ const ridersConfigSchema = new mongoose.Schema({
     },
     minDeliveryFee: {
         type: Number,
-        default: 35,
+        default: 30,
         min: 5
     },
     roundStep: {
