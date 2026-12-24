@@ -482,6 +482,7 @@ export const deleteCustomerAddress = async (req, res) => {
 
 export const getCustomerOrders = async (req, res) => {
     try {
+        await expireStaleMerchantOrders();
         const orders = await DeliveryOrder.find({
             $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
         })
@@ -505,20 +506,21 @@ export const cancelCustomerOrder = async (req, res) => {
                 _id: orderId,
                 $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
                 status: 'pending',
-                riderId: null
+                riderId: null,
+                merchantStatus: { $nin: ['preparing', 'ready'] }
             },
             {
                 $set: {
                     status: 'cancelled',
                     cancelledAt: new Date(),
-                    cancelReason: 'تم الإلغاء من العميل قبل قبول الطيّار'
+                    cancelReason: 'تم الإلغاء من العميل قبل بدء التجهيز أو قبول الطيّار'
                 }
             },
             { new: true }
         );
 
         if (!cancelled) {
-            return res.status(409).json({ error: 'لا يمكن إلغاء الطلب لأنه تم قبوله من طيّار بالفعل أو لم يعد متاحاً' });
+            return res.status(409).json({ error: 'لا يمكن إلغاء الطلب بعد بدء المطعم في التجهيز أو قبول الطيّار له' });
         }
 
         return res.status(200).json({ order: cancelled });
@@ -912,6 +914,8 @@ export const updateFcmToken = async (req, res) => {
 export const getAvailableOrders = async (req, res) => {
     try {
         const now = new Date();
+        // تحديث نبض الكابتن (Heartbeat) لاحتسابه أونلاين فعلياً
+        Rider.updateOne({ _id: req.rider._id }, { $set: { lastSeenAt: now } }).catch(() => {});
         const orders = await DeliveryOrder.find({
             city: req.rider.city,
             status: 'pending',
@@ -1005,7 +1009,7 @@ export const updateOrderStatus = async (req, res) => {
 
         const allowedTransitions = {
             accepted: ['picked_up', 'cancelled'],
-            picked_up: ['delivered', 'cancelled']
+            picked_up: ['delivered']
         };
 
         const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id });
@@ -1042,6 +1046,7 @@ export const updateOrderStatus = async (req, res) => {
 // ==========================================
 export const adminGetOverview = async (req, res) => {
     try {
+        await expireStaleMerchantOrders();
         const city = String(req.query.city || 'aswan').toLowerCase().trim();
         const [riders, orders, config, rawCustomers, disputes, merchants] = await Promise.all([
             Rider.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean(),
@@ -1600,8 +1605,35 @@ const countFreeOnlineRiders = async (city = 'aswan') => {
         city: normalizedCity,
         status: 'active',
         isOnline: true,
+        lastSeenAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) },
         _id: { $nin: busyRiderIds }
     });
+    const pendingPrepCount = await DeliveryOrder.countDocuments({
+        city: normalizedCity,
+        status: 'pending',
+        riderId: null,
+        merchantStatus: 'preparing'
+    });
+    return Math.max(0, freeCount - pendingPrepCount);
+};
+
+const expireStaleMerchantOrders = async () => {
+    const cutoff = new Date(Date.now() - 7 * 60 * 1000);
+    await DeliveryOrder.updateMany(
+        {
+            status: 'pending',
+            merchantStatus: 'pending_merchant',
+            createdAt: { $lte: cutoff }
+        },
+        {
+            $set: {
+                status: 'cancelled',
+                merchantStatus: 'rejected',
+                cancelledAt: new Date(),
+                cancelReason: 'المطعم مشغول حالياً — انتهت مهلة التأكيد (7 دقائق)'
+            }
+        }
+    ).catch(() => {});
 };
 
 export const publicGetMerchants = async (req, res) => {
@@ -1636,19 +1668,62 @@ export const customerCreateMerchantOrder = async (req, res) => {
         if (!merchantId || !dropoffAddress) {
             return res.status(400).json({ error: 'المطعم وعنوان التوصيل مطلوبان' });
         }
-        const cleanItems = Array.isArray(items)
-            ? items
-                .filter((i) => i && i.name && Number(i.qty) > 0)
-                .map((i) => ({ name: String(i.name).trim(), price: Math.max(0, Number(i.price) || 0), qty: Math.max(1, Number(i.qty) || 1) }))
-            : [];
+
+        const merchant = await RiderMerchant.findById(merchantId);
+        if (!merchant || !merchant.isActive || !merchant.isOpen) {
+            return res.status(400).json({ error: 'عذراً، هذا المحل مغلق حالياً' });
+        }
+
+        const cfg = await getOrCreateCityConfig(merchant.city || 'aswan');
+        if (
+            req.riderCustomer.status === 'blocked' ||
+            (Array.isArray(cfg.blockedPhones) && cfg.blockedPhones.includes(req.riderCustomer.phone))
+        ) {
+            return res.status(403).json({ error: 'عذراً، هذا الحساب محظور من إرسال الطلبات.' });
+        }
+
+        // تسعير الأصناف من الداتابيز فقط + التحقق من التوفر (isAvailable)
+        const menuMap = new Map(
+            (merchant.menu || []).map((m) => [String(m.name || '').trim().toLowerCase(), m])
+        );
+        const cleanItems = [];
+        if (Array.isArray(items)) {
+            for (const raw of items) {
+                if (!raw || !raw.name || Number(raw.qty) <= 0) continue;
+                const key = String(raw.name).trim().toLowerCase();
+                const dbItem = menuMap.get(key);
+                if (!dbItem) {
+                    return res.status(400).json({ error: `الصنف «${raw.name}» غير موجود في منيو المطعم` });
+                }
+                if (dbItem.isAvailable === false) {
+                    return res.status(400).json({ error: `عذراً، الصنف «${dbItem.name}» غير متاح حالياً (خلصان)` });
+                }
+                cleanItems.push({
+                    name: dbItem.name,
+                    price: Math.max(0, Number(dbItem.price) || 0),
+                    qty: Math.max(1, Math.min(50, Math.floor(Number(raw.qty) || 1)))
+                });
+            }
+        }
+
         const cleanFreeText = String(freeTextOrder || '').trim();
         if (cleanItems.length === 0 && !cleanFreeText) {
             return res.status(400).json({ error: 'اختر صنفاً من المنيو أو اكتب طلبك' });
         }
 
-        const merchant = await RiderMerchant.findById(merchantId);
-        if (!merchant || !merchant.isActive || !merchant.isOpen) {
-            return res.status(400).json({ error: 'عذراً، هذا المحل مغلق حالياً' });
+        const itemsTotal = cleanItems.reduce((sum, i) => sum + i.price * i.qty, 0);
+
+        // سقف أمان 300 ج.م للعميل الجديد (أقل من أوردرين مكتملين)
+        if (itemsTotal > 300) {
+            const completedCount = await DeliveryOrder.countDocuments({
+                $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+                status: 'delivered'
+            });
+            if (completedCount < 2) {
+                return res.status(400).json({
+                    error: 'الحد الأقصى لطلبات المطاعم للعميل الجديد هو 300 ج.م لأول طلبين (لحماية الكابتن والمطعم).'
+                });
+            }
         }
 
         // خط الدفاع #1 (Zero-Rider Guard): منع الطلب لو مفيش كابتن متاح حالياً
@@ -1660,10 +1735,8 @@ export const customerCreateMerchantOrder = async (req, res) => {
             });
         }
 
-        const cfg = await getOrCreateCityConfig(merchant.city || 'aswan');
         const estimate = await computeFareEstimate(cfg, merchant.coords, dropoffCoords);
         const finalFee = Math.max(estimate.minDeliveryFee, Number(deliveryFee || estimate.minDeliveryFee));
-        const itemsTotal = cleanItems.reduce((sum, i) => sum + i.price * i.qty, 0);
 
         const order = await DeliveryOrder.create({
             city: merchant.city || 'aswan',
@@ -1736,6 +1809,7 @@ export const loginRiderMerchant = async (req, res) => {
 
 export const getMerchantOrders = async (req, res) => {
     try {
+        await expireStaleMerchantOrders();
         const [orders, freeOnlineRiders] = await Promise.all([
             DeliveryOrder.find({ merchantId: req.riderMerchant._id })
                 .populate('riderId', 'name phone')
@@ -1938,5 +2012,49 @@ export const adminUpdateConfig = async (req, res) => {
     } catch (error) {
         console.error('adminUpdateConfig Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث إعدادات المنصة' });
+    }
+};
+
+export const adminReleaseOrder = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const order = await DeliveryOrder.findOne({ _id: orderId, status: 'accepted' });
+        if (!order) {
+            return res.status(404).json({ error: 'الأوردر غير موجود أو ليس في حالة مقبول (accepted)' });
+        }
+        order.status = 'pending';
+        order.riderId = null;
+        order.acceptedAt = null;
+        order.riderArrivedAt = null;
+        await order.save();
+        return res.status(200).json({ message: 'تم فك الأوردر وإعادة طرحه لجميع الكباتن المتاحين ✅', order });
+    } catch (error) {
+        console.error('adminReleaseOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر فك الأوردر' });
+    }
+};
+
+export const adminResetPin = async (req, res) => {
+    try {
+        const { targetType, targetId, newPin } = req.body || {};
+        const cleanPin = String(newPin || '').trim();
+        if (!/^\d{4,6}$/.test(cleanPin)) {
+            return res.status(400).json({ error: 'الرقم السري (PIN) يجب أن يتكون من 4 إلى 6 أرقام' });
+        }
+        const pinHash = await bcrypt.hash(cleanPin, 10);
+        if (targetType === 'rider') {
+            const updated = await Rider.findByIdAndUpdate(targetId, { $set: { pinHash } }, { new: true }).select('-pinHash');
+            if (!updated) return res.status(404).json({ error: 'الكابتن غير موجود' });
+            return res.status(200).json({ message: `تم تغيير PIN الكابتن «${updated.name}» بنجاح ✅` });
+        }
+        if (targetType === 'merchant') {
+            const updated = await RiderMerchant.findByIdAndUpdate(targetId, { $set: { pinHash } }, { new: true }).select('-pinHash');
+            if (!updated) return res.status(404).json({ error: 'المطعم/المحل غير موجود' });
+            return res.status(200).json({ message: `تم تغيير PIN المحل «${updated.name}» بنجاح ✅` });
+        }
+        return res.status(400).json({ error: 'نوع الحساب غير صحيح (rider | merchant)' });
+    } catch (error) {
+        console.error('adminResetPin Error:', error);
+        return res.status(500).json({ error: 'تعذر تغيير الرقم السري' });
     }
 };
