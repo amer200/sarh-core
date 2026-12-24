@@ -9,6 +9,8 @@ import RiderDispute from './models/RiderDispute.js';
 import RiderExpense from './models/RiderExpense.js';
 import RiderOtpSession from './models/RiderOtpSession.js';
 import RiderMerchant from './models/RiderMerchant.js';
+import RiderPlace from './models/RiderPlace.js';
+import PlaceSearchLog from './models/PlaceSearchLog.js';
 
 const toCairoDayKey = (date = new Date()) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
@@ -2246,5 +2248,143 @@ export const adminResetPin = async (req, res) => {
     } catch (error) {
         console.error('adminResetPin Error:', error);
         return res.status(500).json({ error: 'تعذر تغيير الرقم السري' });
+    }
+};
+
+// ==========================================
+// 8. ذكاء خريطة أسوان (تسجيل البحث + اقتراح/تصحيح الأماكن)
+// ==========================================
+const normalizePlaceKey = (txt) =>
+    String(txt || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[\u064B-\u065F\u0670]/g, '')
+        .replace(/[أإآ]/g, 'ا')
+        .replace(/ة/g, 'ه')
+        .replace(/ى/g, 'ي')
+        .replace(/\s+/g, ' ');
+
+export const publicGetApprovedPlaces = async (req, res) => {
+    try {
+        const city = String(req.query.city || 'aswan').toLowerCase().trim();
+        const places = await RiderPlace.find({ city, status: 'approved', lat: { $ne: null }, lng: { $ne: null } })
+            .select('name category lat lng')
+            .sort({ createdAt: -1 })
+            .limit(300)
+            .lean();
+        return res.status(200).json({ places });
+    } catch (error) {
+        console.error('publicGetApprovedPlaces Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل الأماكن' });
+    }
+};
+
+export const publicLogPlaceSearch = async (req, res) => {
+    try {
+        const city = String(req.body?.city || 'aswan').toLowerCase().trim();
+        const rawQuery = String(req.body?.query || '').trim().slice(0, 80);
+        const normalizedQuery = normalizePlaceKey(rawQuery);
+        if (normalizedQuery.length < 2) return res.status(200).json({ ok: true });
+
+        await PlaceSearchLog.findOneAndUpdate(
+            { city, normalizedQuery },
+            {
+                $set: {
+                    query: rawQuery,
+                    foundInLocal: Boolean(req.body?.foundInLocal),
+                    lastSearchedAt: new Date()
+                },
+                $inc: { hitsCount: 1 }
+            },
+            { upsert: true }
+        );
+        return res.status(200).json({ ok: true });
+    } catch {
+        return res.status(200).json({ ok: true });
+    }
+};
+
+export const publicSuggestPlace = async (req, res) => {
+    try {
+        const {
+            city = 'aswan',
+            name,
+            category = 'معلم',
+            lat = null,
+            lng = null,
+            note = '',
+            submittedByRole = 'customer',
+            submittedByPhone = ''
+        } = req.body || {};
+        const cleanName = String(name || '').trim().slice(0, 100);
+        if (cleanName.length < 2) {
+            return res.status(400).json({ error: 'يرجى كتابة اسم المكان أو الشارع' });
+        }
+
+        const place = await RiderPlace.create({
+            city: String(city || 'aswan').toLowerCase().trim(),
+            name: cleanName,
+            normalizedName: normalizePlaceKey(cleanName),
+            category: String(category || 'معلم').trim().slice(0, 40),
+            lat: Number.isFinite(Number(lat)) ? Number(lat) : null,
+            lng: Number.isFinite(Number(lng)) ? Number(lng) : null,
+            note: String(note || '').trim().slice(0, 250),
+            submittedByRole: ['customer', 'rider', 'admin'].includes(submittedByRole) ? submittedByRole : 'customer',
+            submittedByPhone: String(submittedByPhone || '').trim().slice(0, 20),
+            status: 'pending'
+        });
+
+        return res.status(201).json({
+            message: 'شكراً لمساهمتك! تم إرسال المكان للإدارة للمراجعة وإضافته لخريطة أسوان ✅',
+            place
+        });
+    } catch (error) {
+        console.error('publicSuggestPlace Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال الاقتراح حالياً' });
+    }
+};
+
+export const adminGetPlacesIntel = async (req, res) => {
+    try {
+        const city = String(req.query.city || 'aswan').toLowerCase().trim();
+        const [searchLogs, suggestions] = await Promise.all([
+            PlaceSearchLog.find({ city })
+                .sort({ foundInLocal: 1, hitsCount: -1, lastSearchedAt: -1 })
+                .limit(60)
+                .lean(),
+            RiderPlace.find({ city })
+                .sort({ status: 1, createdAt: -1 })
+                .limit(80)
+                .lean()
+        ]);
+        return res.status(200).json({ searchLogs, suggestions });
+    } catch (error) {
+        console.error('adminGetPlacesIntel Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل بيانات ذكاء الخريطة' });
+    }
+};
+
+export const adminUpdatePlaceStatus = async (req, res) => {
+    try {
+        const { placeId } = req.params;
+        const { status, name, lat, lng } = req.body || {};
+        if (!['approved', 'rejected', 'pending'].includes(status)) {
+            return res.status(400).json({ error: 'حالة غير صالحة' });
+        }
+        const updates = { status };
+        if (name && String(name).trim().length >= 2) {
+            updates.name = String(name).trim();
+            updates.normalizedName = normalizePlaceKey(updates.name);
+        }
+        if (Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+            updates.lat = Number(lat);
+            updates.lng = Number(lng);
+        }
+        const updated = await RiderPlace.findByIdAndUpdate(placeId, { $set: updates }, { new: true });
+        if (!updated) return res.status(404).json({ error: 'المكان غير موجود' });
+        return res.status(200).json({ message: status === 'approved' ? 'تم اعتماد المكان وإضافته لخريطة أسوان ✅' : 'تم تحديث حالة الاقتراح', place: updated });
+    } catch (error) {
+        console.error('adminUpdatePlaceStatus Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث المكان' });
     }
 };
