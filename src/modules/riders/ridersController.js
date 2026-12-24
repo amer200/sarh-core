@@ -926,7 +926,7 @@ export const getAvailableOrders = async (req, res) => {
                 { merchantStatus: 'preparing', dispatchAt: { $lte: now } }
             ]
         })
-            .select('orderCode merchantName merchantStatus prepMinutes dispatchAt pickupAddress dropoffAddress orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt items freeTextOrder')
+            .select('orderCode serviceType merchantName merchantStatus prepMinutes dispatchAt pickupAddress dropoffAddress pickupCoords dropoffCoords orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt items freeTextOrder')
             .populate('customerId', 'ratingAvg ratingCount')
             .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
             .limit(30)
