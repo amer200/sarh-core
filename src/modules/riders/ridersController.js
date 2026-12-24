@@ -1662,7 +1662,9 @@ export const customerCreateMerchantOrder = async (req, res) => {
             dropoffAddress,
             dropoffCoords,
             notes = '',
-            deliveryFee
+            deliveryFee,
+            paymentMethod = 'cash_on_delivery',
+            paymentReference = ''
         } = req.body || {};
 
         if (!merchantId || !dropoffAddress) {
@@ -1712,16 +1714,31 @@ export const customerCreateMerchantOrder = async (req, res) => {
         }
 
         const itemsTotal = cleanItems.reduce((sum, i) => sum + i.price * i.qty, 0);
+        const cleanPayMethod = paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery';
+        const cleanPayRef = String(paymentReference || '').trim();
+        const hasMerchantOnlinePay = Boolean(merchant.instapayHandle || merchant.walletPhone);
 
-        // سقف أمان 300 ج.م للعميل الجديد (أقل من أوردرين مكتملين)
+        if (cleanPayMethod === 'prepaid' && !cleanPayRef) {
+            return res.status(400).json({ error: 'يرجى إدخال رقم المرجع أو الرقم المحوّل منه لتأكيد الدفع المسبق.' });
+        }
+
+        // قاعدة الأمان فوق 300 ج.م: للعميل الجديد (< 2 أوردر مكتمل) أو التقييم المنخفض (< 3.5)
         if (itemsTotal > 300) {
             const completedCount = await DeliveryOrder.countDocuments({
                 $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
                 status: 'delivered'
             });
-            if (completedCount < 2) {
+            const isLowRated = (req.riderCustomer.ratingCount || 0) > 0 && (req.riderCustomer.ratingAvg ?? 5) < 3.5;
+            const requiresPrepaid = completedCount < 2 || isLowRated;
+            if (requiresPrepaid && cleanPayMethod !== 'prepaid') {
+                if (hasMerchantOnlinePay) {
+                    return res.status(400).json({
+                        code: 'PREPAID_REQUIRED',
+                        error: 'الطلبات فوق 300 ج.م للعميل الجديد أو التقييم المنخفض تتطلب الدفع المسبق عبر InstaPay أو المحفظة الإلكترونية للمطعم.'
+                    });
+                }
                 return res.status(400).json({
-                    error: 'الحد الأقصى لطلبات المطاعم للعميل الجديد هو 300 ج.م لأول طلبين (لحماية الكابتن والمطعم).'
+                    error: 'الحد الأقصى للدفع كاش فوق 300 ج.م للعميل الجديد يتطلب وسيلة دفع مسبق للمطعم (اطلب بحد أقصى 300 ج.م أو اختر مطعماً يدعم InstaPay).'
                 });
             }
         }
@@ -1763,7 +1780,8 @@ export const customerCreateMerchantOrder = async (req, res) => {
             orderAmount: itemsTotal,
             deliveryFee: Math.round(finalFee),
             platformFee: Math.max(0, Number(cfg.defaultPlatformFee || 0)),
-            paymentMethod: 'cash_on_delivery'
+            paymentMethod: cleanPayMethod,
+            paymentReference: cleanPayMethod === 'prepaid' ? cleanPayRef : ''
         });
 
         return res.status(201).json({
@@ -1798,6 +1816,8 @@ export const loginRiderMerchant = async (req, res) => {
                 phone: merchant.phone,
                 address: merchant.address,
                 isOpen: merchant.isOpen,
+                instapayHandle: merchant.instapayHandle || '',
+                walletPhone: merchant.walletPhone || '',
                 menu: merchant.menu
             }
         });
@@ -1942,6 +1962,22 @@ export const merchantToggleOpen = async (req, res) => {
     } catch (error) {
         console.error('merchantToggleOpen Error:', error);
         return res.status(500).json({ error: 'تعذر تغيير حالة المحل' });
+    }
+};
+
+export const merchantUpdatePayment = async (req, res) => {
+    try {
+        const instapayHandle = String(req.body?.instapayHandle || '').trim();
+        const walletPhone = String(req.body?.walletPhone || '').trim();
+        const updated = await RiderMerchant.findByIdAndUpdate(
+            req.riderMerchant._id,
+            { $set: { instapayHandle, walletPhone } },
+            { new: true }
+        ).select('-pinHash');
+        return res.status(200).json({ message: 'تم حفظ بيانات الدفع المسبق بنجاح ✅', merchant: updated });
+    } catch (error) {
+        console.error('merchantUpdatePayment Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ بيانات الدفع' });
     }
 };
 

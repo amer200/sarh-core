@@ -31,6 +31,7 @@ import {
     merchantOrderAction,
     merchantUpdateMenu,
     merchantToggleOpen,
+    merchantUpdatePayment,
     adminCreateMerchant,
     publicEstimateFare,
     publicCreateOrder,
@@ -116,6 +117,7 @@ router.get('/merchant/orders', protectRiderMerchant, getMerchantOrders);
 router.patch('/merchant/orders/:orderId/action', protectRiderMerchant, merchantOrderAction);
 router.patch('/merchant/menu', protectRiderMerchant, merchantUpdateMenu);
 router.patch('/merchant/toggle-open', protectRiderMerchant, merchantToggleOpen);
+router.patch('/merchant/payment', protectRiderMerchant, merchantUpdatePayment);
 
 // مسارات لوحة الإدارة والتوزيع (Super Admin)
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
