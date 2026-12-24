@@ -2,6 +2,7 @@
 import jwt from 'jsonwebtoken';
 import Rider from './models/Rider.js';
 import RiderCustomer from './models/RiderCustomer.js';
+import RiderMerchant from './models/RiderMerchant.js';
 
 export const protectRider = async (req, res, next) => {
     try {
@@ -94,4 +95,28 @@ export const optionalRiderCustomer = async (req, res, next) => {
         // Guest fallback
     }
     next();
+};
+
+export const protectRiderMerchant = async (req, res, next) => {
+    try {
+        let token = null;
+        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+            token = req.headers.authorization.split(' ')[1];
+        }
+        if (!token) {
+            return res.status(401).json({ error: 'يرجى تسجيل الدخول بحساب المطعم أو المحل أولاً' });
+        }
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded.type !== 'RIDER_MERCHANT' || !decoded.merchantId) {
+            return res.status(401).json({ error: 'رمز دخول المحل غير صالح' });
+        }
+        const merchant = await RiderMerchant.findById(decoded.merchantId).select('-pinHash');
+        if (!merchant || !merchant.isActive) {
+            return res.status(403).json({ error: 'حساب المحل غير موجود أو موقوف' });
+        }
+        req.riderMerchant = merchant;
+        next();
+    } catch {
+        return res.status(401).json({ error: 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مرة أخرى' });
+    }
 };

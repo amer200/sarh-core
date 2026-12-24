@@ -2,7 +2,7 @@
 import express from 'express';
 import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 import { authRateLimiter, createRateLimiter } from '../../middlewares/security.js';
-import { protectRider, protectRiderCustomer, optionalRiderCustomer } from './riderAuthMiddleware.js';
+import { protectRider, protectRiderCustomer, optionalRiderCustomer, protectRiderMerchant } from './riderAuthMiddleware.js';
 
 const riderOrderRateLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -24,6 +24,14 @@ import {
     cancelCustomerOrder,
     customerCreateDispute,
     customerRateRider,
+    publicGetMerchants,
+    customerCreateMerchantOrder,
+    loginRiderMerchant,
+    getMerchantOrders,
+    merchantOrderAction,
+    merchantUpdateMenu,
+    merchantToggleOpen,
+    adminCreateMerchant,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -94,8 +102,18 @@ router.post('/orders/:orderId/claim', protectRider, claimOrder);
 router.patch('/orders/:orderId/status', protectRider, updateOrderStatus);
 router.post('/orders/:orderId/rate-customer', protectRider, riderRateCustomer);
 
+// مسارات دليل المطاعم والمحلات وشاشة المطعم
+router.get('/public/merchants', publicGetMerchants);
+router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
+router.post('/merchant/login', authRateLimiter, loginRiderMerchant);
+router.get('/merchant/orders', protectRiderMerchant, getMerchantOrders);
+router.patch('/merchant/orders/:orderId/action', protectRiderMerchant, merchantOrderAction);
+router.patch('/merchant/menu', protectRiderMerchant, merchantUpdateMenu);
+router.patch('/merchant/toggle-open', protectRiderMerchant, merchantToggleOpen);
+
 // مسارات لوحة الإدارة والتوزيع (Super Admin)
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
+router.post('/admin/merchants', protect, requireSuperAdmin, adminCreateMerchant);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
 router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, adminUpdateCustomerStatus);
 router.patch('/admin/disputes/:disputeId/resolve', protect, requireSuperAdmin, adminResolveDispute);

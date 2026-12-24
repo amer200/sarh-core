@@ -40,10 +40,32 @@ const deliveryOrderSchema = new mongoose.Schema({
         enum: ['delivery', 'ride'],
         default: 'delivery'
     },
+    merchantId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'RiderMerchant',
+        default: null,
+        index: true
+    },
     merchantName: {
         type: String,
         default: '',
         trim: true
+    },
+    items: [{
+        name: { type: String, required: true },
+        price: { type: Number, default: 0 },
+        qty: { type: Number, default: 1 }
+    }],
+    freeTextOrder: {
+        type: String,
+        default: '',
+        trim: true
+    },
+    merchantStatus: {
+        type: String,
+        enum: ['none', 'pending_merchant', 'preparing', 'ready', 'rejected'],
+        default: 'none',
+        index: true
     },
     pickupAddress: {
         type: String,
