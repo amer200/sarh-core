@@ -8,6 +8,7 @@ import RidersConfig from './models/RidersConfig.js';
 import RiderDispute from './models/RiderDispute.js';
 import RiderExpense from './models/RiderExpense.js';
 import RiderOtpSession from './models/RiderOtpSession.js';
+import RiderMerchant from './models/RiderMerchant.js';
 
 const toCairoDayKey = (date = new Date()) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
@@ -913,9 +914,10 @@ export const getAvailableOrders = async (req, res) => {
         const orders = await DeliveryOrder.find({
             city: req.rider.city,
             status: 'pending',
-            riderId: null
+            riderId: null,
+            merchantStatus: { $in: ['none', 'ready', null] }
         })
-            .select('orderCode merchantName pickupAddress dropoffAddress orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt')
+            .select('orderCode merchantName pickupAddress dropoffAddress orderAmount deliveryFee distanceKm boostCount paymentMethod customerId createdAt items freeTextOrder')
             .populate('customerId', 'ratingAvg ratingCount')
             .sort({ boostCount: -1, lastBoostAt: -1, createdAt: -1 })
             .limit(30)
@@ -1037,12 +1039,13 @@ export const updateOrderStatus = async (req, res) => {
 export const adminGetOverview = async (req, res) => {
     try {
         const city = String(req.query.city || 'aswan').toLowerCase().trim();
-        const [riders, orders, config, rawCustomers, disputes] = await Promise.all([
+        const [riders, orders, config, rawCustomers, disputes, merchants] = await Promise.all([
             Rider.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean(),
             DeliveryOrder.find({ city }).populate('riderId', 'name phone').sort({ createdAt: -1 }).limit(100).lean(),
             getOrCreateCityConfig(city),
             RiderCustomer.find({ city }).select('-pinHash').sort({ createdAt: -1 }).limit(100).lean(),
-            RiderDispute.find({ city }).sort({ status: 1, createdAt: -1 }).limit(100).lean()
+            RiderDispute.find({ city }).sort({ status: 1, createdAt: -1 }).limit(100).lean(),
+            RiderMerchant.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean()
         ]);
 
         const customers = rawCustomers.map((c) => {
@@ -1071,7 +1074,7 @@ export const adminGetOverview = async (req, res) => {
             deliveredOrders: orders.filter((o) => o.status === 'delivered').length
         };
 
-        return res.status(200).json({ city, stats, config, riders, orders, customers, disputes });
+        return res.status(200).json({ city, stats, config, riders, orders, customers, disputes, merchants });
     } catch (error) {
         console.error('adminGetOverview Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل بيانات لوحة التوزيع' });
@@ -1569,6 +1572,242 @@ export const riderRateCustomer = async (req, res) => {
     } catch (error) {
         console.error('riderRateCustomer Error:', error);
         return res.status(500).json({ error: 'تعذر حفظ تقييم العميل' });
+    }
+};
+
+// ==========================================
+// 7. دليل المطاعم والمحلات وشاشة المطعم (/riders/merchant)
+// ==========================================
+const signRiderMerchantToken = (merchant) =>
+    jwt.sign(
+        { type: 'RIDER_MERCHANT', merchantId: String(merchant._id), city: merchant.city },
+        process.env.JWT_SECRET,
+        { expiresIn: '60d' }
+    );
+
+export const publicGetMerchants = async (req, res) => {
+    try {
+        const city = String(req.query.city || 'aswan').toLowerCase().trim();
+        const merchants = await RiderMerchant.find({ city, isActive: true })
+            .select('-pinHash')
+            .sort({ isOpen: -1, createdAt: -1 })
+            .lean();
+        return res.status(200).json({ merchants });
+    } catch (error) {
+        console.error('publicGetMerchants Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل قائمة المطاعم والمحلات' });
+    }
+};
+
+export const customerCreateMerchantOrder = async (req, res) => {
+    try {
+        const {
+            merchantId,
+            items = [],
+            freeTextOrder = '',
+            dropoffAddress,
+            dropoffCoords,
+            notes = '',
+            deliveryFee
+        } = req.body || {};
+
+        if (!merchantId || !dropoffAddress) {
+            return res.status(400).json({ error: 'المطعم وعنوان التوصيل مطلوبان' });
+        }
+        const cleanItems = Array.isArray(items)
+            ? items
+                .filter((i) => i && i.name && Number(i.qty) > 0)
+                .map((i) => ({ name: String(i.name).trim(), price: Math.max(0, Number(i.price) || 0), qty: Math.max(1, Number(i.qty) || 1) }))
+            : [];
+        const cleanFreeText = String(freeTextOrder || '').trim();
+        if (cleanItems.length === 0 && !cleanFreeText) {
+            return res.status(400).json({ error: 'اختر صنفاً من المنيو أو اكتب طلبك' });
+        }
+
+        const merchant = await RiderMerchant.findById(merchantId);
+        if (!merchant || !merchant.isActive || !merchant.isOpen) {
+            return res.status(400).json({ error: 'عذراً، هذا المحل مغلق حالياً' });
+        }
+
+        const cfg = await getOrCreateCityConfig(merchant.city || 'aswan');
+        const estimate = await computeFareEstimate(cfg, merchant.coords, dropoffCoords);
+        const finalFee = Math.max(estimate.minDeliveryFee, Number(deliveryFee || estimate.minDeliveryFee));
+        const itemsTotal = cleanItems.reduce((sum, i) => sum + i.price * i.qty, 0);
+
+        const order = await DeliveryOrder.create({
+            city: merchant.city || 'aswan',
+            zone: 'مركز أسوان (من صحاري لحد دراو)',
+            requesterType: 'customer',
+            serviceType: 'delivery',
+            merchantId: merchant._id,
+            merchantName: merchant.name,
+            items: cleanItems,
+            freeTextOrder: cleanFreeText,
+            merchantStatus: 'pending_merchant',
+            pickupAddress: `${merchant.name} — ${merchant.address}`,
+            pickupCoords: merchant.coords,
+            pickupMapsUrl: merchant.coords?.lat ? `https://www.google.com/maps?q=${merchant.coords.lat},${merchant.coords.lng}` : '',
+            dropoffAddress: String(dropoffAddress).trim(),
+            dropoffCoords: dropoffCoords?.lat ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) } : { lat: null, lng: null },
+            dropoffMapsUrl: dropoffCoords?.lat ? `https://www.google.com/maps?q=${dropoffCoords.lat},${dropoffCoords.lng}` : '',
+            customerId: req.riderCustomer._id,
+            customerName: req.riderCustomer.name,
+            customerPhone: req.riderCustomer.phone,
+            notes: String(notes || '').trim(),
+            distanceKm: estimate.distanceKm,
+            minDeliveryFee: estimate.minDeliveryFee,
+            orderAmount: itemsTotal,
+            deliveryFee: Math.round(finalFee),
+            platformFee: Math.max(0, Number(cfg.defaultPlatformFee || 0)),
+            paymentMethod: 'cash_on_delivery'
+        });
+
+        return res.status(201).json({
+            message: `تم إرسال طلبك إلى «${merchant.name}» وبانتظار تأكيده!`,
+            order
+        });
+    } catch (error) {
+        console.error('customerCreateMerchantOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال الطلب للمطعم' });
+    }
+};
+
+export const loginRiderMerchant = async (req, res) => {
+    try {
+        const { phone, pin } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        const cleanPin = String(pin || '').trim();
+        const merchant = await RiderMerchant.findOne({ phone: cleanPhone });
+        if (!merchant || !merchant.isActive) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الـ PIN غير صحيح' });
+        }
+        const valid = await bcrypt.compare(cleanPin, merchant.pinHash);
+        if (!valid) {
+            return res.status(401).json({ error: 'رقم الموبايل أو الـ PIN غير صحيح' });
+        }
+        return res.status(200).json({
+            token: signRiderMerchantToken(merchant),
+            merchant: {
+                _id: merchant._id,
+                name: merchant.name,
+                category: merchant.category,
+                phone: merchant.phone,
+                address: merchant.address,
+                isOpen: merchant.isOpen,
+                menu: merchant.menu
+            }
+        });
+    } catch (error) {
+        console.error('loginRiderMerchant Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل الدخول' });
+    }
+};
+
+export const getMerchantOrders = async (req, res) => {
+    try {
+        const orders = await DeliveryOrder.find({ merchantId: req.riderMerchant._id })
+            .populate('riderId', 'name phone')
+            .sort({ createdAt: -1 })
+            .limit(50)
+            .lean();
+        return res.status(200).json({ merchant: req.riderMerchant, orders });
+    } catch (error) {
+        console.error('getMerchantOrders Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل طلبات المحل' });
+    }
+};
+
+export const merchantOrderAction = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { action } = req.body || {};
+        const order = await DeliveryOrder.findOne({ _id: orderId, merchantId: req.riderMerchant._id });
+        if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+
+        if (action === 'accept_prepare') {
+            order.merchantStatus = 'preparing';
+        } else if (action === 'accept_and_dispatch' || action === 'ready_for_rider') {
+            order.merchantStatus = 'ready';
+        } else if (action === 'reject') {
+            order.merchantStatus = 'rejected';
+            order.status = 'cancelled';
+            order.cancelledAt = new Date();
+            order.cancelReason = `تم رفض الطلب من ${req.riderMerchant.name}`;
+        } else {
+            return res.status(400).json({ error: 'إجراء غير صالح' });
+        }
+
+        await order.save();
+        return res.status(200).json({ order });
+    } catch (error) {
+        console.error('merchantOrderAction Error:', error);
+        return res.status(500).json({ error: 'تعذر تحديث حالة الطلب' });
+    }
+};
+
+export const merchantUpdateMenu = async (req, res) => {
+    try {
+        const menu = Array.isArray(req.body?.menu) ? req.body.menu : [];
+        const cleanMenu = menu
+            .filter((m) => m && m.name)
+            .map((m) => ({
+                name: String(m.name).trim(),
+                price: Math.max(0, Number(m.price) || 0),
+                category: String(m.category || 'عام').trim(),
+                isAvailable: m.isAvailable !== false
+            }));
+        const updated = await RiderMerchant.findByIdAndUpdate(
+            req.riderMerchant._id,
+            { $set: { menu: cleanMenu } },
+            { new: true }
+        ).select('-pinHash');
+        return res.status(200).json({ merchant: updated });
+    } catch (error) {
+        console.error('merchantUpdateMenu Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ المنيو' });
+    }
+};
+
+export const merchantToggleOpen = async (req, res) => {
+    try {
+        const nextOpen = typeof req.body?.isOpen === 'boolean' ? req.body.isOpen : !req.riderMerchant.isOpen;
+        const updated = await RiderMerchant.findByIdAndUpdate(
+            req.riderMerchant._id,
+            { $set: { isOpen: nextOpen } },
+            { new: true }
+        ).select('-pinHash');
+        return res.status(200).json({ merchant: updated });
+    } catch (error) {
+        console.error('merchantToggleOpen Error:', error);
+        return res.status(500).json({ error: 'تعذر تغيير حالة المحل' });
+    }
+};
+
+export const adminCreateMerchant = async (req, res) => {
+    try {
+        const { name, category = 'restaurant', phone, pin = '1234', address, coords, menu = [] } = req.body || {};
+        const cleanPhone = normalizePhone(phone);
+        if (!name || !cleanPhone || !address) {
+            return res.status(400).json({ error: 'الاسم ورقم الموبايل والعنوان مطلوبون' });
+        }
+        const exists = await RiderMerchant.findOne({ phone: cleanPhone });
+        if (exists) return res.status(409).json({ error: 'هذا الرقم مسجّل لمحل آخر بالفعل' });
+
+        const pinHash = await bcrypt.hash(String(pin || '1234').trim(), 10);
+        const merchant = await RiderMerchant.create({
+            name: String(name).trim(),
+            category,
+            phone: cleanPhone,
+            pinHash,
+            city: 'aswan',
+            address: String(address).trim(),
+            coords: coords?.lat ? { lat: Number(coords.lat), lng: Number(coords.lng) } : { lat: 24.0889, lng: 32.8998 },
+            menu: Array.isArray(menu) ? menu : []
+        });
+        return res.status(201).json({ merchant });
+    } catch (error) {
+        console.error('adminCreateMerchant Error:', error);
+        return res.status(500).json({ error: 'تعذر إضافة المحل' });
     }
 };
 
