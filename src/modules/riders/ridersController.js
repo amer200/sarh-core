@@ -1787,22 +1787,8 @@ export const merchantOrderAction = async (req, res) => {
 export const riderArrivedAtPickup = async (req, res) => {
     try {
         const { orderId } = req.params;
-        const { lat, lng } = req.body || {};
         const order = await DeliveryOrder.findOne({ _id: orderId, riderId: req.rider._id, status: 'accepted' });
         if (!order) return res.status(404).json({ error: 'الأوردر غير موجود أو غير مسند إليك' });
-
-        // تحقق اختياري من القرب الجغرافي (~450م لتفادي دقة GPS) إذا كانت الإحداثيات متوفرة
-        if (
-            Number.isFinite(Number(lat)) &&
-            Number.isFinite(Number(lng)) &&
-            order.pickupCoords?.lat &&
-            order.pickupCoords?.lng
-        ) {
-            const distKm = haversineKm(Number(lat), Number(lng), Number(order.pickupCoords.lat), Number(order.pickupCoords.lng));
-            if (distKm > 0.45) {
-                return res.status(400).json({ error: 'يرجى الاقتراب من موقع المطعم أولاً قبل تسجيل الوصول' });
-            }
-        }
 
         if (!order.riderArrivedAt) {
             order.riderArrivedAt = new Date();
