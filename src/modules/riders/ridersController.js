@@ -1975,6 +1975,12 @@ export const merchantOrderAction = async (req, res) => {
             if (order.riderId) {
                 return res.status(409).json({ error: 'تم قبول الطلب من كابتن بالفعل' });
             }
+            const dispatchedTime = order.dispatchAt ? new Date(order.dispatchAt).getTime() : 0;
+            const elapsedMins = dispatchedTime ? (Date.now() - dispatchedTime) / 60000 : 0;
+            if (!dispatchedTime || elapsedMins < 10) {
+                const rem = Math.max(1, Math.ceil(10 - elapsedMins));
+                return res.status(400).json({ error: `خيار دليفري المطعم يفتح بعد ${rem} دقيقة من عرض الطلب على كباتن صَرْح بدون قبول` });
+            }
             order.merchantStatus = 'ready';
             order.status = 'picked_up';
             order.selfDeliveredByMerchant = true;
