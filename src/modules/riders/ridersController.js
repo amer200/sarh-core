@@ -905,12 +905,61 @@ export const loginRider = async (req, res) => {
     }
 };
 
+const isRiderDocsExpired = (rider) => {
+    if (!rider || rider.status !== 'active') return false;
+    const status = rider.docsStatus || 'missing';
+    if (!['missing', 'rejected'].includes(status)) return false;
+    if (!rider.docsDeadlineAt) return false;
+    return Date.now() > new Date(rider.docsDeadlineAt).getTime();
+};
+
 export const getRiderProfile = async (req, res) => {
-    return res.status(200).json({ rider: req.rider });
+    const r = req.rider?.toObject ? req.rider.toObject() : { ...req.rider };
+    delete r.idOrLicenseImage;
+    delete r.vehicleLicenseImage;
+    r.docsExpired = isRiderDocsExpired(req.rider);
+    return res.status(200).json({ rider: r });
+};
+
+export const uploadRiderDocuments = async (req, res) => {
+    try {
+        const { idOrLicenseImage = '', vehicleLicenseImage = '' } = req.body || {};
+        const img1 = String(idOrLicenseImage || '').trim();
+        const img2 = String(vehicleLicenseImage || '').trim();
+        const validImg = (s) => /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s) && s.length <= 350000;
+        if (!validImg(img1) || !validImg(img2)) {
+            return res.status(400).json({ error: 'يرجى رفع صورتين صالحتين (البطاقة/رخصة القيادة + رخصة الموتوسيكل) بحجم مناسب.' });
+        }
+        const updated = await Rider.findByIdAndUpdate(
+            req.rider._id,
+            {
+                $set: {
+                    idOrLicenseImage: img1,
+                    vehicleLicenseImage: img2,
+                    docsStatus: 'submitted',
+                    docsSubmittedAt: new Date()
+                }
+            },
+            { new: true }
+        ).select('-pinHash -idOrLicenseImage -vehicleLicenseImage');
+        return res.status(200).json({
+            message: 'تم رفع مستنداتك بنجاح ✅ يمكنك استكمال الشغل الآن!',
+            rider: updated
+        });
+    } catch (error) {
+        console.error('uploadRiderDocuments Error:', error);
+        return res.status(500).json({ error: 'تعذر رفع المستندات حالياً' });
+    }
 };
 
 export const toggleRiderOnline = async (req, res) => {
     try {
+        if (isRiderDocsExpired(req.rider)) {
+            return res.status(403).json({
+                code: 'DOCS_REQUIRED',
+                error: 'انتهت مهلة الـ 24 ساعة — يرجى رفع صورة البطاقة/رخصة القيادة ورخصة الموتوسيكل لاستكمال الشغل.'
+            });
+        }
         const nextOnline = typeof req.body?.isOnline === 'boolean'
             ? req.body.isOnline
             : !req.rider.isOnline;
@@ -1000,6 +1049,12 @@ export const sendTestPush = async (req, res) => {
 // ==========================================
 export const getAvailableOrders = async (req, res) => {
     try {
+        if (isRiderDocsExpired(req.rider)) {
+            return res.status(403).json({
+                code: 'DOCS_REQUIRED',
+                error: 'انتهت مهلة الـ 24 ساعة — يرجى رفع المستندات المطلوبة لاستقبال الأوردرات.'
+            });
+        }
         const now = new Date();
         // تحديث نبض الكابتن (Heartbeat) لاحتسابه أونلاين فعلياً
         Rider.updateOne({ _id: req.rider._id }, { $set: { lastSeenAt: now } }).catch(() => {});
@@ -1042,6 +1097,12 @@ export const getMyOrders = async (req, res) => {
 // قبول أوردر ذري (Atomic Claim) — يمنع تضارب طيّارين في نفس الثانية + يمنع الطيّار من قبول أكثر من أوردر نشط
 export const claimOrder = async (req, res) => {
     try {
+        if (isRiderDocsExpired(req.rider)) {
+            return res.status(403).json({
+                code: 'DOCS_REQUIRED',
+                error: 'انتهت مهلة الـ 24 ساعة — يرجى رفع المستندات المطلوبة قبل قبول أي أوردر.'
+            });
+        }
         const { orderId } = req.params;
 
         const hasActiveOrder = await DeliveryOrder.exists({
@@ -1136,7 +1197,7 @@ export const adminGetOverview = async (req, res) => {
         await expireStaleMerchantOrders();
         const city = String(req.query.city || 'aswan').toLowerCase().trim();
         const [riders, orders, config, rawCustomers, disputes, merchants] = await Promise.all([
-            Rider.find({ city }).select('-pinHash').sort({ createdAt: -1 }).lean(),
+            Rider.find({ city }).select('-pinHash -idOrLicenseImage -vehicleLicenseImage').sort({ createdAt: -1 }).lean(),
             DeliveryOrder.find({ city }).populate('riderId', 'name phone').sort({ createdAt: -1 }).limit(100).lean(),
             getOrCreateCityConfig(city),
             RiderCustomer.find({ city }).select('-pinHash').sort({ createdAt: -1 }).limit(100).lean(),
@@ -1185,18 +1246,38 @@ export const adminUpdateRiderStatus = async (req, res) => {
             return res.status(400).json({ error: 'حالة غير صالحة' });
         }
 
-        const update = { status };
-        if (status !== 'active') update.isOnline = false;
-
-        const rider = await Rider.findByIdAndUpdate(riderId, { $set: update }, { new: true }).select('-pinHash');
-        if (!rider) {
+        const existing = await Rider.findById(riderId);
+        if (!existing) {
             return res.status(404).json({ error: 'الطيّار غير موجود' });
         }
 
+        const update = { status };
+        if (status !== 'active') update.isOnline = false;
+        if (status === 'active' && !existing.activatedAt) {
+            const now = new Date();
+            update.activatedAt = now;
+            update.docsDeadlineAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        }
+
+        const rider = await Rider.findByIdAndUpdate(riderId, { $set: update }, { new: true }).select('-pinHash -idOrLicenseImage -vehicleLicenseImage');
         return res.status(200).json({ rider });
     } catch (error) {
         console.error('adminUpdateRiderStatus Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث حالة الطيّار' });
+    }
+};
+
+export const adminGetRiderDocuments = async (req, res) => {
+    try {
+        const { riderId } = req.params;
+        const rider = await Rider.findById(riderId)
+            .select('name phone docsStatus docsDeadlineAt docsSubmittedAt idOrLicenseImage vehicleLicenseImage')
+            .lean();
+        if (!rider) return res.status(404).json({ error: 'الطيّار غير موجود' });
+        return res.status(200).json({ rider });
+    } catch (error) {
+        console.error('adminGetRiderDocuments Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل مستندات الطيّار' });
     }
 };
 
