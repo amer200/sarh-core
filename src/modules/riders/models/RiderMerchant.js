@@ -65,6 +65,18 @@ const riderMerchantSchema = new mongoose.Schema({
         default: '',
         trim: true
     },
+    ratingSum: {
+        type: Number,
+        default: 0
+    },
+    ratingCount: {
+        type: Number,
+        default: 0
+    },
+    ratingAvg: {
+        type: Number,
+        default: 5
+    },
     menu: {
         type: [menuItemSchema],
         default: []

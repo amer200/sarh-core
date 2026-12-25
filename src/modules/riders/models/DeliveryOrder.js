@@ -100,6 +100,11 @@ const deliveryOrderSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    customerRatingToMerchant: {
+        stars: { type: Number, default: null },
+        comment: { type: String, default: '', trim: true },
+        ratedAt: { type: Date, default: null }
+    },
     pickupAddress: {
         type: String,
         required: [true, 'عنوان الاستلام مطلوب'],
