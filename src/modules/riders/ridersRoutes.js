@@ -62,6 +62,7 @@ import {
     adminResolveDispute,
     adminCreateOrder,
     adminCancelOrder,
+    adminPurgeAllOrders,
     adminReleaseOrder,
     adminAssignOrder,
     adminResetPin,
@@ -142,6 +143,7 @@ router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, 
 router.patch('/admin/disputes/:disputeId/resolve', protect, requireSuperAdmin, adminResolveDispute);
 router.post('/admin/orders', protect, requireSuperAdmin, adminCreateOrder);
 router.patch('/admin/orders/:orderId/cancel', protect, requireSuperAdmin, adminCancelOrder);
+router.delete('/admin/orders/purge', protect, requireSuperAdmin, adminPurgeAllOrders);
 router.patch('/admin/orders/:orderId/release', protect, requireSuperAdmin, adminReleaseOrder);
 router.patch('/admin/orders/:orderId/assign', protect, requireSuperAdmin, adminAssignOrder);
 router.patch('/admin/reset-pin', protect, requireSuperAdmin, adminResetPin);
