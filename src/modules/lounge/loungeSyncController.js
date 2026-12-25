@@ -367,8 +367,8 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
             activeSession.markModified('intervals');
             await activeSession.save();
 
-            const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
-            const targetShiftId = activeShift ? activeShift._id : activeSession.shiftId;
+            const targetShiftId =
+                activeSession.shiftId || (await LoungeShift.findOne({ tenantId, status: 'open' }))?._id;
             if (targetShiftId) {
                 await incrementShiftTotals(targetShiftId, tenantId, {
                     timeSales: billing.timeCost,
@@ -377,6 +377,13 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
                     totalHoursBilled: billing.billedHours,
                     expectedCash: billing.finalTotal
                 });
+                const updatedShift = await LoungeShift.findOne({ _id: targetShiftId, tenantId });
+                if (updatedShift && updatedShift.status === 'closed') {
+                    updatedShift.difference = Number(
+                        (Number(updatedShift.actualCash || 0) - Number(updatedShift.expectedCash || 0)).toFixed(2)
+                    );
+                    await updatedShift.save();
+                }
             }
 
             return {
@@ -496,8 +503,8 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
             }
 
             const room = await LoungeRoom.findOne({ _id: roomId, tenantId });
-            const activeShift = await LoungeShift.findOne({ tenantId, status: 'open' });
-            const targetShiftId = activeShift ? activeShift._id : session.shiftId;
+            const targetShiftId =
+                session.shiftId || (await LoungeShift.findOne({ tenantId, status: 'open' }))?._id;
 
             const billing = calculateSessionBilling(session, room, endTime);
             session.timeCost = billing.timeCost;
@@ -514,6 +521,13 @@ const executeSingleOp = async ({ tenantId, userId, op, opDate }) => {
                     totalHoursBilled: billing.billedHours,
                     expectedCash: billing.finalTotal
                 });
+                const updatedShift = await LoungeShift.findOne({ _id: targetShiftId, tenantId });
+                if (updatedShift && updatedShift.status === 'closed') {
+                    updatedShift.difference = Number(
+                        (Number(updatedShift.actualCash || 0) - Number(updatedShift.expectedCash || 0)).toFixed(2)
+                    );
+                    await updatedShift.save();
+                }
             }
 
             const refund = await LoungeRefund.create({
