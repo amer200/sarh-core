@@ -44,6 +44,7 @@ import {
     getRiderProfile,
     toggleRiderOnline,
     updateFcmToken,
+    sendTestPush,
     getRiderWallet,
     addRiderExpense,
     deleteRiderExpense,
@@ -105,6 +106,7 @@ router.post('/login', authRateLimiter, loginRider);
 router.get('/me', protectRider, getRiderProfile);
 router.patch('/me/online', protectRider, toggleRiderOnline);
 router.patch('/me/fcm-token', protectRider, updateFcmToken);
+router.post('/me/test-push', protectRider, sendTestPush);
 router.get('/me/wallet', protectRider, getRiderWallet);
 router.post('/me/expenses', protectRider, addRiderExpense);
 router.delete('/me/expenses/:expenseId', protectRider, deleteRiderExpense);
