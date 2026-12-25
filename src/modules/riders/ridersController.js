@@ -488,7 +488,7 @@ export const getCustomerOrders = async (req, res) => {
         const orders = await DeliveryOrder.find({
             $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }]
         })
-            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
+            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount completedOrdersCount')
             .populate('merchantId', 'name instapayHandle walletPhone')
             .sort({ createdAt: -1 })
             .limit(40)
@@ -663,7 +663,7 @@ export const publicTrackOrder = async (req, res) => {
     try {
         const { trackingToken } = req.params;
         const order = await DeliveryOrder.findOne({ trackingToken })
-            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount')
+            .populate('riderId', 'name phone vehicleType ratingAvg ratingCount completedOrdersCount')
             .lean();
 
         if (!order) {
@@ -1531,6 +1531,56 @@ export const customerRateRider = async (req, res) => {
     } catch (error) {
         console.error('customerRateRider Error:', error);
         return res.status(500).json({ error: 'تعذر حفظ التقييم' });
+    }
+};
+
+export const customerRateMerchant = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { stars, comment = '' } = req.body || {};
+        const numStars = Number(stars);
+        if (!Number.isInteger(numStars) || numStars < 1 || numStars > 5) {
+            return res.status(400).json({ error: 'التقييم يجب أن يكون من 1 إلى 5 نجوم' });
+        }
+
+        const updatedOrder = await DeliveryOrder.findOneAndUpdate(
+            {
+                _id: orderId,
+                $or: [{ customerId: req.riderCustomer._id }, { customerPhone: req.riderCustomer.phone }],
+                status: 'delivered',
+                merchantId: { $ne: null },
+                'customerRatingToMerchant.ratedAt': null
+            },
+            {
+                $set: {
+                    customerRatingToMerchant: {
+                        stars: numStars,
+                        comment: String(comment || '').trim().slice(0, 250),
+                        ratedAt: new Date()
+                    }
+                }
+            },
+            { new: true }
+        );
+
+        if (!updatedOrder) {
+            return res.status(409).json({ error: 'تم تقييم المطعم بالفعل أو لم يكتمل التوصيل بعد' });
+        }
+
+        const merchant = await RiderMerchant.findByIdAndUpdate(
+            updatedOrder.merchantId,
+            { $inc: { ratingSum: numStars, ratingCount: 1 } },
+            { new: true }
+        );
+        if (merchant && merchant.ratingCount > 0) {
+            merchant.ratingAvg = Math.round((merchant.ratingSum / merchant.ratingCount) * 10) / 10;
+            await merchant.save();
+        }
+
+        return res.status(200).json({ message: 'شكراً لتقييمك للمطعم! ⭐', order: updatedOrder });
+    } catch (error) {
+        console.error('customerRateMerchant Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ تقييم المطعم' });
     }
 };
 

@@ -24,6 +24,7 @@ import {
     cancelCustomerOrder,
     customerCreateDispute,
     customerRateRider,
+    customerRateMerchant,
     publicGetMerchants,
     customerCreateMerchantOrder,
     customerSubmitPaymentProof,
@@ -88,6 +89,7 @@ router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
 router.patch('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
 router.post('/customer/disputes', protectRiderCustomer, customerCreateDispute);
 router.post('/customer/orders/:orderId/rate', protectRiderCustomer, customerRateRider);
+router.post('/customer/orders/:orderId/rate-merchant', protectRiderCustomer, customerRateMerchant);
 
 // مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
 router.post('/public/estimate', publicEstimateFare);
