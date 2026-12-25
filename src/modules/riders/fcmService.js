@@ -1,5 +1,6 @@
 // src/modules/riders/fcmService.js
-import admin from 'firebase-admin';
+import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getMessaging as getAdminMessaging } from 'firebase-admin/messaging';
 import Rider from './models/Rider.js';
 import DeliveryOrder from './models/DeliveryOrder.js';
 
@@ -10,8 +11,16 @@ let messagingInstance = null;
 let initAttempted = false;
 let warnedMissing = false;
 
+const stripOuterQuotes = (value) => {
+    const s = String(value || '').trim();
+    if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+        return s.slice(1, -1).trim();
+    }
+    return s;
+};
+
 const parseServiceAccount = (rawValue) => {
-    const trimmed = String(rawValue || '').trim();
+    const trimmed = stripOuterQuotes(rawValue);
     if (!trimmed) return null;
 
     let parsed = null;
@@ -19,7 +28,8 @@ const parseServiceAccount = (rawValue) => {
         parsed = JSON.parse(trimmed);
     } catch {
         try {
-            const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+            const compactB64 = trimmed.replace(/\s+/g, '');
+            const decoded = Buffer.from(compactB64, 'base64').toString('utf8').trim();
             parsed = JSON.parse(decoded);
         } catch {
             return null;
@@ -58,12 +68,14 @@ const getMessaging = () => {
     }
 
     try {
-        const app = admin.apps.length > 0
-            ? admin.apps[0]
-            : admin.initializeApp({
-                credential: admin.credential.cert(serviceAccount)
+        const existingApps = getApps();
+        const app = existingApps.length > 0
+            ? existingApps[0]
+            : initializeApp({
+                credential: cert(serviceAccount)
             });
-        messagingInstance = admin.messaging(app);
+        messagingInstance = getAdminMessaging(app);
+        console.log(`[FCM] Firebase Admin SDK initialized successfully for project "${serviceAccount.project_id}".`);
         return messagingInstance;
     } catch (error) {
         console.error('[FCM] Failed to initialize Firebase Admin SDK:', error?.message || error);
