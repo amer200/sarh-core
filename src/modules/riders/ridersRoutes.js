@@ -42,6 +42,7 @@ import {
     registerRider,
     loginRider,
     getRiderProfile,
+    uploadRiderDocuments,
     toggleRiderOnline,
     updateFcmToken,
     sendTestPush,
@@ -58,6 +59,7 @@ import {
     riderRateCustomer,
     adminGetOverview,
     adminUpdateRiderStatus,
+    adminGetRiderDocuments,
     adminUpdateCustomerStatus,
     adminResolveDispute,
     adminCreateOrder,
@@ -105,6 +107,7 @@ router.post('/login', authRateLimiter, loginRider);
 
 // مسارات الطيّار المحمية بـ JWT
 router.get('/me', protectRider, getRiderProfile);
+router.post('/me/documents', protectRider, uploadRiderDocuments);
 router.patch('/me/online', protectRider, toggleRiderOnline);
 router.patch('/me/fcm-token', protectRider, updateFcmToken);
 router.post('/me/test-push', protectRider, sendTestPush);
@@ -139,6 +142,7 @@ router.patch('/merchant/payment', protectRiderMerchant, merchantUpdatePayment);
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.post('/admin/merchants', protect, requireSuperAdmin, adminCreateMerchant);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
+router.get('/admin/riders/:riderId/documents', protect, requireSuperAdmin, adminGetRiderDocuments);
 router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, adminUpdateCustomerStatus);
 router.patch('/admin/disputes/:disputeId/resolve', protect, requireSuperAdmin, adminResolveDispute);
 router.post('/admin/orders', protect, requireSuperAdmin, adminCreateOrder);

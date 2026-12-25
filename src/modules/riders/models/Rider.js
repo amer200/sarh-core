@@ -60,7 +60,17 @@ const riderSchema = new mongoose.Schema({
     },
     ratingSum: { type: Number, default: 0 },
     ratingCount: { type: Number, default: 0 },
-    ratingAvg: { type: Number, default: 5.0 }
+    ratingAvg: { type: Number, default: 5.0 },
+    activatedAt: { type: Date, default: null },
+    docsDeadlineAt: { type: Date, default: null },
+    docsStatus: {
+        type: String,
+        enum: ['missing', 'submitted', 'approved', 'rejected'],
+        default: 'missing'
+    },
+    docsSubmittedAt: { type: Date, default: null },
+    idOrLicenseImage: { type: String, default: '' },
+    vehicleLicenseImage: { type: String, default: '' }
 }, { timestamps: true });
 
 riderSchema.index({ city: 1, status: 1, isOnline: 1 });
