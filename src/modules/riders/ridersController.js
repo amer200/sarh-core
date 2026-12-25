@@ -2549,3 +2549,23 @@ export const adminUpdatePlaceStatus = async (req, res) => {
         return res.status(500).json({ error: 'تعذر تحديث المكان' });
     }
 };
+
+export const adminPurgeAllOrders = async (req, res) => {
+    try {
+        if (req.body?.confirmText !== 'DELETE_ALL') {
+            return res.status(400).json({ error: 'مطلوب تأكيد المسح أولاً' });
+        }
+        const [ordersRes, disputesRes] = await Promise.all([
+            DeliveryOrder.deleteMany({}),
+            RiderDispute.deleteMany({})
+        ]);
+        return res.status(200).json({
+            message: `تم مسح ${ordersRes.deletedCount} أوردر و${disputesRes.deletedCount} بلاغ بنجاح ✅`,
+            deletedOrders: ordersRes.deletedCount,
+            deletedDisputes: disputesRes.deletedCount
+        });
+    } catch (error) {
+        console.error('adminPurgeAllOrders Error:', error);
+        return res.status(500).json({ error: 'تعذر مسح الأوردرات' });
+    }
+};
