@@ -11,6 +11,7 @@ import RiderOtpSession from './models/RiderOtpSession.js';
 import RiderMerchant from './models/RiderMerchant.js';
 import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
+import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken } from './fcmService.js';
 
 const toCairoDayKey = (date = new Date()) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
@@ -645,6 +646,22 @@ export const publicCreateOrder = async (req, res) => {
             paymentMethod: paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery'
         });
 
+        const isRideOrder = order.serviceType === 'ride';
+        void notifyAvailableRiders({
+            city: order.city,
+            title: isRideOrder
+                ? `🏍️ مشوار راكب جديد — ${order.deliveryFee} ج.م`
+                : `📦 أوردر جديد — توصيل ${order.deliveryFee} ج.م`,
+            body: `${order.pickupAddress} ← ${order.dropoffAddress}`,
+            data: {
+                type: 'new_order',
+                orderId: String(order._id),
+                orderCode: order.orderCode,
+                deliveryFee: String(order.deliveryFee),
+                serviceType: order.serviceType
+            }
+        });
+
         return res.status(201).json({
             orderCode: order.orderCode,
             trackingToken: order.trackingToken,
@@ -745,6 +762,19 @@ export const publicBoostOrder = async (req, res) => {
         if (!updated) {
             return res.status(409).json({ error: 'تم قبول الطلب من طيّار في نفس اللحظة!' });
         }
+
+        void notifyAvailableRiders({
+            city: updated.city,
+            title: `🔥 عاجل! رفع السعر إلى ${updated.deliveryFee} ج.م`,
+            body: `${updated.pickupAddress} ← ${updated.dropoffAddress} (${updated.orderCode})`,
+            data: {
+                type: 'order_boost',
+                orderId: String(updated._id),
+                orderCode: updated.orderCode,
+                deliveryFee: String(updated.deliveryFee),
+                boostCount: String(updated.boostCount || 1)
+            }
+        });
 
         return res.status(200).json({
             message: `تم رفع أجر التوصيل إلى ${updated.deliveryFee} ج.م وإرسال تنبيه فوري للطيّارين!`,
@@ -908,6 +938,60 @@ export const updateFcmToken = async (req, res) => {
     } catch (error) {
         console.error('updateFcmToken Error:', error);
         return res.status(500).json({ error: 'تعذر حفظ رمز الإشعارات' });
+    }
+};
+
+export const sendTestPush = async (req, res) => {
+    try {
+        if (!isFcmConfigured()) {
+            return res.status(200).json({
+                ok: false,
+                sent: false,
+                configured: false,
+                message: 'إشعارات الخلفية غير مفعّلة على السيرفر بعد — تم تشغيل الرنة المحلية.'
+            });
+        }
+
+        const fcmToken = String(req.rider?.fcmToken || '').trim();
+        if (!fcmToken) {
+            return res.status(200).json({
+                ok: false,
+                sent: false,
+                configured: true,
+                message: 'لم يتم ربط جهازك بالإشعارات بعد (افتح من تطبيق SARH Go Captain) — تم تشغيل الرنة المحلية.'
+            });
+        }
+
+        const result = await sendPushToRiderToken({
+            riderId: req.rider._id,
+            fcmToken,
+            title: '🔔 اختبار رنة صَرْح Go Captain',
+            body: `أهلاً كابتن ${req.rider.name || ''} — إشعارات الخلفية والصوت العالي شغالة 100%!`,
+            data: {
+                type: 'test_push',
+                riderId: String(req.rider._id)
+            }
+        });
+
+        if (result.sent) {
+            return res.status(200).json({
+                ok: true,
+                sent: true,
+                configured: true,
+                message: 'تم إرسال إشعار التجربة لجهازك بنجاح! 🔔'
+            });
+        }
+
+        return res.status(200).json({
+            ok: false,
+            sent: false,
+            configured: true,
+            errorCode: result.errorCode || 'send_failed',
+            message: 'تعذر توصيل الإشعار السحابي للجهاز — تم تشغيل الرنة المحلية.'
+        });
+    } catch (error) {
+        console.error('sendTestPush Error:', error);
+        return res.status(500).json({ error: 'تعذر تنفيذ اختبار الإشعار حالياً' });
     }
 };
 
@@ -1159,6 +1243,18 @@ export const adminCreateOrder = async (req, res) => {
             deliveryFee: Math.max(0, finalDeliveryFee),
             platformFee: Math.max(0, finalPlatformFee),
             paymentMethod: paymentMethod === 'prepaid' ? 'prepaid' : 'cash_on_delivery'
+        });
+
+        void notifyAvailableRiders({
+            city: order.city,
+            title: `📦 أوردر جديد — توصيل ${order.deliveryFee} ج.م`,
+            body: `${order.merchantName ? `${order.merchantName}: ` : ''}${order.pickupAddress} ← ${order.dropoffAddress}`,
+            data: {
+                type: 'new_order',
+                orderId: String(order._id),
+                orderCode: order.orderCode,
+                deliveryFee: String(order.deliveryFee)
+            }
         });
 
         return res.status(201).json({ order });
@@ -2053,6 +2149,21 @@ export const merchantOrderAction = async (req, res) => {
         }
 
         await order.save();
+
+        if ((action === 'ready_for_rider' || action === 'accept_and_dispatch') && order.status === 'pending' && !order.riderId) {
+            void notifyAvailableRiders({
+                city: order.city,
+                title: `✅ أوردر مطعم جاهز للاستلام — ${order.deliveryFee} ج.م`,
+                body: `${order.merchantName || req.riderMerchant?.name || 'مطعم'}: ${order.pickupAddress} ← ${order.dropoffAddress}`,
+                data: {
+                    type: 'merchant_ready',
+                    orderId: String(order._id),
+                    orderCode: order.orderCode,
+                    deliveryFee: String(order.deliveryFee)
+                }
+            });
+        }
+
         return res.status(200).json({ order });
     } catch (error) {
         console.error('merchantOrderAction Error:', error);
