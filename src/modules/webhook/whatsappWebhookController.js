@@ -10,7 +10,7 @@ import { normalizePhone } from '../../utils/phone.js';
 const SALES_WHATSAPP_NUMBER = '01152306375';
 const SALES_WHATSAPP_LINK = 'https://wa.me/201152306375';
 
-async function notifyTelegramWhatsApp({ senderName, senderRaw, senderPhone, msgType, bodyText, isActivation }) {
+async function notifyTelegramWhatsApp({ senderName, senderRaw, senderPhone, senderUsername, fromUserId, sessionPhone, msgType, bodyText, isActivation }) {
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
     const chatId = process.env.TELEGRAM_CHAT_ID;
     if (!botToken || !chatId) return;
@@ -18,10 +18,12 @@ async function notifyTelegramWhatsApp({ senderName, senderRaw, senderPhone, msgT
     const waDigits = String(senderRaw || '').replace(/\D/g, '');
     const waLink = waDigits ? `https://wa.me/${waDigits}` : '';
     const header = isActivation ? '🔑 رسالة تفعيل على واتساب Meta' : '📩 رسالة جديدة على واتساب Meta';
+    const phoneDisplay = senderPhone || senderRaw || (senderUsername ? `@${senderUsername} (رقم مخفي بـ Username)` : fromUserId ? `BSUID: ${fromUserId} (رقم مخفي)` : 'مخفي (WhatsApp Username)');
     const lines = [
         header,
         senderName ? `👤 الاسم: ${senderName}` : null,
-        `📱 الرقم: ${senderPhone || senderRaw}`,
+        `📱 الرقم: ${phoneDisplay}`,
+        !senderPhone && sessionPhone ? `📋 رقم التسجيل بالجلسة: ${sessionPhone}` : null,
         msgType && msgType !== 'text' ? `📎 النوع: ${msgType}` : null,
         `💬 الرسالة:\n${bodyText || '(بدون نص)'}`,
         waLink ? `↩️ للرد السريع: ${waLink}` : null
@@ -60,10 +62,21 @@ function extractIncomingContent(msg) {
     return `[${type}]`;
 }
 
-async function sendWhatsAppReply(toPhone, text) {
+async function sendWhatsAppReply(target, text) {
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
     if (!token || !phoneNumberId) return;
+
+    const toPhone = typeof target === 'string' ? target : (target?.to || '');
+    const recipientId = typeof target === 'object' ? (target?.recipient || '') : '';
+    if (!toPhone && !recipientId) return;
+
+    const payload = {
+        messaging_product: 'whatsapp',
+        ...(toPhone ? { to: toPhone } : { recipient: recipientId }),
+        type: 'text',
+        text: { body: text }
+    };
 
     try {
         const resp = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
@@ -72,12 +85,7 @@ async function sendWhatsAppReply(toPhone, text) {
                 Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({
-                messaging_product: 'whatsapp',
-                to: toPhone,
-                type: 'text',
-                text: { body: text }
-            })
+            body: JSON.stringify(payload)
         });
         if (!resp.ok) {
             const errText = await resp.text().catch(() => '');
@@ -121,19 +129,36 @@ export const handleWhatsAppWebhook = async (req, res) => {
 
                 for (const msg of messages) {
                     const senderRaw = msg.from || '';
-                    const senderPhone = normalizePhone(senderRaw, 'EG');
-                    const contact = contacts.find((c) => c?.wa_id === senderRaw) || contacts[0];
+                    const fromUserId = msg.from_user_id || msg.from_parent_user_id || '';
+                    const senderPhone = senderRaw ? normalizePhone(senderRaw, 'EG') : '';
+                    const contact = contacts.find((c) => (senderRaw && c?.wa_id === senderRaw) || (fromUserId && c?.user_id === fromUserId)) || contacts[0];
+                    const resolvedUserId = fromUserId || contact?.user_id || '';
+                    const senderUsername = contact?.profile?.username || contact?.username || '';
                     const senderName = contact?.profile?.name || '';
+                    const replyTarget = { to: senderRaw, recipient: resolvedUserId };
                     const bodyText = extractIncomingContent(msg);
                     const codeMatch = msg?.type === 'text' ? bodyText.match(/SARH-\d{5}/i) : null;
                     const resetMatch = msg?.type === 'text' ? bodyText.match(/RESET-\d{5}/i) : null;
                     const goMatch = msg?.type === 'text' ? bodyText.match(/GO-\d{5}/i) : null;
+
+                    let preloadedGoSession = null;
+                    if (goMatch) {
+                        const goCode = goMatch[0].toUpperCase();
+                        preloadedGoSession = await RiderOtpSession.findOne({
+                            verificationCode: goCode,
+                            status: 'pending',
+                            expiresAt: { $gt: new Date() }
+                        });
+                    }
 
                     // تحويل كل رسالة واردة لرقم Meta فوراً لتليجرام
                     await notifyTelegramWhatsApp({
                         senderName,
                         senderRaw,
                         senderPhone,
+                        senderUsername,
+                        fromUserId: resolvedUserId,
+                        sessionPhone: preloadedGoSession?.phone || '',
                         msgType: msg?.type || 'unknown',
                         bodyText,
                         isActivation: Boolean(codeMatch || resetMatch || goMatch)
@@ -141,42 +166,46 @@ export const handleWhatsAppWebhook = async (req, res) => {
 
                     // تفعيل حساب أو استعادة PIN لـ SARH Go (GO-XXXXX)
                     if (goMatch) {
-                        const goCode = goMatch[0].toUpperCase();
-                        const goSession = await RiderOtpSession.findOne({
-                            verificationCode: goCode,
-                            status: 'pending',
-                            expiresAt: { $gt: new Date() }
-                        });
+                        const goSession = preloadedGoSession;
 
                         if (!goSession) {
                             await sendWhatsAppReply(
-                                senderRaw,
+                                replyTarget,
                                 'عذراً، كود التفعيل غير صحيح أو انتهت صلاحيته. يرجى العودة لصفحة SARH Go لطلب كود جديد.'
                             );
                             continue;
                         }
 
-                        if (normalizePhone(goSession.phone, 'EG') !== senderPhone) {
-                            await sendWhatsAppReply(
-                                senderRaw,
-                                `يرجى إرسال كود التفعيل من نفس رقم الموبايل المسجّل في SARH Go (${goSession.phone}) لتأكيد هويتك.`
-                            );
-                            continue;
-                        }
-
                         if (goSession.purpose === 'reset_pin') {
+                            if (!senderPhone || normalizePhone(goSession.phone, 'EG') !== senderPhone) {
+                                await sendWhatsAppReply(
+                                    replyTarget,
+                                    `يرجى إرسال كود الاستعادة من نفس رقم الموبايل المسجّل في SARH Go (${goSession.phone}) لتأكيد هويتك.`
+                                );
+                                continue;
+                            }
+
                             goSession.status = 'verified';
                             goSession.resetToken = crypto.randomBytes(24).toString('hex');
                             await goSession.save();
 
                             await sendWhatsAppReply(
-                                senderRaw,
+                                replyTarget,
                                 'تم التحقق من رقمك بنجاح ✅\nارجع الآن لصفحة SARH Go واكتب الرقم السري (PIN) الجديد.'
                             );
                             continue;
                         }
 
-                        // purpose === 'register'
+                        // purpose === 'register':
+                        // لو الرقم ظاهر في Meta نتحقق من تطابقه؛ ولو مخفي بسبب WhatsApp Username (BSUID) نفعّل بالكود النشط GO-XXXXX مباشرة
+                        if (senderPhone && normalizePhone(goSession.phone, 'EG') !== senderPhone) {
+                            await sendWhatsAppReply(
+                                replyTarget,
+                                `يرجى إرسال كود التفعيل من نفس رقم الموبايل المسجّل في SARH Go (${goSession.phone}) لتأكيد هويتك.`
+                            );
+                            continue;
+                        }
+
                         let customer = await RiderCustomer.findOne({ phone: goSession.phone });
                         if (!customer) {
                             customer = await RiderCustomer.create({
@@ -194,7 +223,7 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         await goSession.save();
 
                         await sendWhatsAppReply(
-                            senderRaw,
+                            replyTarget,
                             `أهلاً بك في صَرْح Go أسوان! 🏍️🎉\nتم تفعيل حسابك «${customer.name}» بنجاح.\nارجع للصفحة دلوقتي وهتدخلك أوتوماتيك لطلب طيّارك في ثواني.`
                         );
                         continue;
