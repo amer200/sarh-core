@@ -12,7 +12,7 @@ import RiderMerchant from './models/RiderMerchant.js';
 import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
 import { sendMerchantNewOrderWhatsApp, sendMerchantCaptainClaimedWhatsApp } from '../webhook/whatsappWebhookController.js';
-import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken } from './fcmService.js';
+import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken, sendPushToMerchantToken } from './fcmService.js';
 
 const toCairoDayKey = (date = new Date()) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
@@ -2081,6 +2081,16 @@ export const customerCreateMerchantOrder = async (req, res) => {
         });
 
         sendMerchantNewOrderWhatsApp(merchant, order).catch(() => {});
+        if (merchant.fcmToken) {
+            const shortId = String(order._id).slice(-4).toUpperCase();
+            sendPushToMerchantToken({
+                merchantId: merchant._id,
+                fcmToken: merchant.fcmToken,
+                title: `📞 طلب جديد #${shortId} — ${itemsTotal} ج.م`,
+                body: `${req.riderCustomer.name}: ${String(dropoffAddress).trim()}`,
+                data: { type: 'merchant_new_order', orderId: String(order._id) }
+            }).catch(() => {});
+        }
 
         return res.status(201).json({
             message: `تم إرسال طلبك إلى «${merchant.name}» وبانتظار تأكيده!`,
@@ -2089,6 +2099,20 @@ export const customerCreateMerchantOrder = async (req, res) => {
     } catch (error) {
         console.error('customerCreateMerchantOrder Error:', error);
         return res.status(500).json({ error: 'تعذر إرسال الطلب للمطعم' });
+    }
+};
+
+export const merchantUpdateFcmToken = async (req, res) => {
+    try {
+        const fcmToken = String(req.body?.fcmToken || '').trim();
+        await RiderMerchant.updateOne(
+            { _id: req.riderMerchant._id },
+            { $set: { fcmToken: fcmToken || null } }
+        );
+        return res.status(200).json({ ok: true, hasToken: Boolean(fcmToken) });
+    } catch (error) {
+        console.error('merchantUpdateFcmToken Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ رمز الإشعارات' });
     }
 };
 
