@@ -84,6 +84,11 @@ const riderMerchantSchema = new mongoose.Schema({
     delayStrikes: {
         type: Number,
         default: 0
+    },
+    fcmToken: {
+        type: String,
+        default: null,
+        trim: true
     }
 }, { timestamps: true });
 

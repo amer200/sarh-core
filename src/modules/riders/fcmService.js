@@ -157,6 +157,60 @@ export const sendPushToRiderToken = async ({ riderId, fcmToken, title, body, dat
     }
 };
 
+export const sendPushToMerchantToken = async ({ merchantId, fcmToken, title, body, data = {} }) => {
+    const messaging = getMessaging();
+    if (!messaging) {
+        return { configured: false, sent: false, skipped: true };
+    }
+
+    const cleanToken = String(fcmToken || '').trim();
+    if (!cleanToken) {
+        return { configured: true, sent: false, reason: 'missing_token' };
+    }
+
+    const MERCHANT_CALL_CHANNEL = 'sarh_merchant_call';
+    const MERCHANT_CALL_SOUND = 'sarh_merchant_call_ring';
+
+    try {
+        const messageId = await messaging.send({
+            token: cleanToken,
+            notification: {
+                title: String(title || '📞 طلب جديد على صَرْح Go'),
+                body: String(body || 'افتح فوراً للقبول أو الاعتذار')
+            },
+            data: stringifyDataPayload({
+                ...data,
+                channelId: MERCHANT_CALL_CHANNEL,
+                sound: MERCHANT_CALL_SOUND
+            }),
+            android: {
+                priority: 'high',
+                notification: {
+                    channelId: MERCHANT_CALL_CHANNEL,
+                    sound: MERCHANT_CALL_SOUND,
+                    defaultVibrateTimings: true,
+                    visibility: 'public'
+                }
+            }
+        });
+        return { configured: true, sent: true, messageId };
+    } catch (error) {
+        if (isInvalidTokenError(error) && merchantId) {
+            const RiderMerchant = (await import('./models/RiderMerchant.js')).default;
+            await RiderMerchant.updateOne(
+                { _id: merchantId, fcmToken: cleanToken },
+                { $set: { fcmToken: null } }
+            ).catch(() => {});
+        }
+        return {
+            configured: true,
+            sent: false,
+            errorCode: error?.code || 'unknown',
+            error: error?.message || 'FCM merchant send failed'
+        };
+    }
+};
+
 export const notifyAvailableRiders = async ({ city = 'aswan', title, body, data = {} }) => {
     try {
         const messaging = getMessaging();
