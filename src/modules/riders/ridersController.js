@@ -11,6 +11,7 @@ import RiderOtpSession from './models/RiderOtpSession.js';
 import RiderMerchant from './models/RiderMerchant.js';
 import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
+import { sendMerchantNewOrderWhatsApp, sendMerchantCaptainClaimedWhatsApp } from '../webhook/whatsappWebhookController.js';
 import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken } from './fcmService.js';
 
 const toCairoDayKey = (date = new Date()) =>
@@ -1140,6 +1141,14 @@ export const claimOrder = async (req, res) => {
             });
         }
 
+        if (claimed.merchantId) {
+            RiderMerchant.findById(claimed.merchantId)
+                .select('name phone')
+                .lean()
+                .then((m) => (m ? sendMerchantCaptainClaimedWhatsApp(m, claimed, req.rider) : null))
+                .catch(() => {});
+        }
+
         return res.status(200).json({
             message: 'تم قبول الأوردر بنجاح! انطلق للاستلام.',
             order: claimed
@@ -2070,6 +2079,8 @@ export const customerCreateMerchantOrder = async (req, res) => {
             paymentReference: cleanPayMethod === 'prepaid' ? cleanPayRef : '',
             paymentProofImage: cleanPayMethod === 'prepaid' ? cleanProofImage : ''
         });
+
+        sendMerchantNewOrderWhatsApp(merchant, order).catch(() => {});
 
         return res.status(201).json({
             message: `تم إرسال طلبك إلى «${merchant.name}» وبانتظار تأكيده!`,

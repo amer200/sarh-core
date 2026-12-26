@@ -4,8 +4,18 @@ import PendingRegistration from '../../models/PendingRegistration.js';
 import PasswordReset from '../../models/PasswordReset.js';
 import RiderOtpSession from '../riders/models/RiderOtpSession.js';
 import RiderCustomer from '../riders/models/RiderCustomer.js';
+import RiderMerchant from '../riders/models/RiderMerchant.js';
+import DeliveryOrder from '../riders/models/DeliveryOrder.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
 import { normalizePhone } from '../../utils/phone.js';
+
+export function toWhatsAppEgyptNumber(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('20') && digits.length >= 12) return digits;
+    if (digits.startsWith('0') && digits.length === 11) return `20${digits.slice(1)}`;
+    return digits;
+}
 
 const SALES_WHATSAPP_NUMBER = '01152306375';
 const SALES_WHATSAPP_LINK = 'https://wa.me/201152306375';
@@ -62,14 +72,14 @@ function extractIncomingContent(msg) {
     return `[${type}]`;
 }
 
-async function sendWhatsAppReply(target, text) {
+export async function sendWhatsAppReply(target, text) {
     const token = process.env.WHATSAPP_ACCESS_TOKEN;
     const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-    if (!token || !phoneNumberId) return;
+    if (!token || !phoneNumberId) return { ok: false, error: 'missing_env' };
 
     const toPhone = typeof target === 'string' ? target : (target?.to || '');
     const recipientId = typeof target === 'object' ? (target?.recipient || '') : '';
-    if (!toPhone && !recipientId) return;
+    if (!toPhone && !recipientId) return { ok: false, error: 'missing_target' };
 
     const payload = {
         messaging_product: 'whatsapp',
@@ -90,10 +100,114 @@ async function sendWhatsAppReply(target, text) {
         if (!resp.ok) {
             const errText = await resp.text().catch(() => '');
             console.error('WhatsApp reply failed:', resp.status, errText);
+            return { ok: false, error: errText };
         }
+        return { ok: true };
     } catch (err) {
         console.error('WhatsApp reply error:', err.message);
+        return { ok: false, error: err.message };
     }
+}
+
+export async function sendWhatsAppInteractiveButtons(target, bodyText, buttons) {
+    const token = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    if (!token || !phoneNumberId) return { ok: false, error: 'missing_env' };
+
+    const toPhone = typeof target === 'string' ? target : (target?.to || '');
+    const recipientId = typeof target === 'object' ? (target?.recipient || '') : '';
+    if (!toPhone && !recipientId) return { ok: false, error: 'missing_target' };
+
+    const payload = {
+        messaging_product: 'whatsapp',
+        ...(toPhone ? { to: toPhone } : { recipient: recipientId }),
+        type: 'interactive',
+        interactive: {
+            type: 'button',
+            body: { text: bodyText },
+            action: {
+                buttons: buttons.slice(0, 3).map((b) => ({
+                    type: 'reply',
+                    reply: { id: b.id, title: String(b.title).slice(0, 20) }
+                }))
+            }
+        }
+    };
+
+    try {
+        const resp = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            console.error('WhatsApp interactive failed:', resp.status, errText);
+            return { ok: false, error: errText };
+        }
+        return { ok: true };
+    } catch (err) {
+        console.error('WhatsApp interactive error:', err.message);
+        return { ok: false, error: err.message };
+    }
+}
+
+export async function sendMerchantNewOrderWhatsApp(merchant, order) {
+    const waPhone = toWhatsAppEgyptNumber(merchant?.phone);
+    if (!waPhone || !order?._id) return;
+
+    const shortId = String(order._id).slice(-4).toUpperCase();
+    const itemsLines = Array.isArray(order.items) && order.items.length > 0
+        ? order.items.map((it) => `• ${it.qty || 1}× ${it.name}`).join('\n')
+        : '';
+    const freeText = order.freeTextOrder ? `📝 ${order.freeTextOrder}` : '';
+    const details = [itemsLines, freeText].filter(Boolean).join('\n') || 'طلب جديد';
+    const cashLine = order.paymentMethod === 'prepaid'
+        ? `💳 الدفع: مدفوع مسبقاً (${order.orderAmount || 0} ج.م)`
+        : `💵 كاش المطعم: ${order.orderAmount || 0} ج.م`;
+
+    const bodyText = [
+        `🔔 طلب جديد #${shortId} من SARH Go`,
+        `👤 العميل: ${order.customerName || 'عميل'}`,
+        `📍 التوصيل: ${order.dropoffAddress || ''}`,
+        details,
+        cashLine,
+        'اضغط للموافقة أو الاعتذار فوراً:'
+    ].join('\n');
+
+    const res = await sendWhatsAppInteractiveButtons(waPhone, bodyText, [
+        { id: `MERCHANT_ACCEPT_15:${order._id}`, title: '✅ قبول (15 د)' },
+        { id: `MERCHANT_ACCEPT_30:${order._id}`, title: '✅ قبول (30 د)' },
+        { id: `MERCHANT_REJECT:${order._id}`, title: '❌ اعتذار' }
+    ]);
+
+    if (!res.ok) {
+        const botToken = process.env.TELEGRAM_ALERT_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
+        const chatId = process.env.TELEGRAM_ALERT_CHAT_ID || process.env.TELEGRAM_CHAT_ID;
+        if (botToken && chatId) {
+            fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chat_id: chatId,
+                    text: `⚠️ تعذر إرسال كارت واتساب للمطعم «${merchant.name}» (${merchant.phone}) للطلب #${shortId} (غالباً خارج نافذة 24 ساعة — خلي الكاشير يبعت كلمة "جاهز" للبوت).\nتفاصيل الطلب:\n${details}`
+                })
+            }).catch(() => {});
+        }
+    }
+}
+
+export async function sendMerchantCaptainClaimedWhatsApp(merchant, order, rider) {
+    const waPhone = toWhatsAppEgyptNumber(merchant?.phone);
+    if (!waPhone || !order?._id || !rider) return;
+    const shortId = String(order._id).slice(-4).toUpperCase();
+    await sendWhatsAppReply(
+        waPhone,
+        `🏍️ الكابتن ${rider.name || 'صَرْح Go'} قبل الطلب #${shortId} وفي طريقه لاستلامه الآن.\n📞 رقم الكابتن: ${rider.phone || ''}`
+    );
 }
 
 export const verifyWhatsAppWebhook = (req, res) => {
@@ -163,6 +277,82 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         bodyText,
                         isActivation: Boolean(codeMatch || resetMatch || goMatch)
                     });
+
+                    // معالجة ضغطات أزرار كارت موافقة المطاعم (SARH Go Merchant Bot)
+                    const buttonReplyId = msg?.type === 'interactive' ? (msg.interactive?.button_reply?.id || '') : '';
+                    if (buttonReplyId.startsWith('MERCHANT_')) {
+                        const [actionKey, targetOrderId] = buttonReplyId.split(':');
+                        const orderDoc = targetOrderId ? await DeliveryOrder.findById(targetOrderId) : null;
+                        const shortId = targetOrderId ? String(targetOrderId).slice(-4).toUpperCase() : '';
+
+                        if (!orderDoc) {
+                            await sendWhatsAppReply(replyTarget, 'عذراً، هذا الطلب غير موجود أو تم حذفه.');
+                            continue;
+                        }
+
+                        if (actionKey === 'MERCHANT_ACCEPT_15' || actionKey === 'MERCHANT_ACCEPT_30') {
+                            if (orderDoc.merchantStatus !== 'pending_merchant') {
+                                await sendWhatsAppReply(replyTarget, `تم التعامل مع الطلب #${shortId} مسبقاً.`);
+                                continue;
+                            }
+                            const prepMins = actionKey === 'MERCHANT_ACCEPT_30' ? 30 : 15;
+                            const now = new Date();
+                            orderDoc.merchantStatus = 'preparing';
+                            orderDoc.prepMinutes = prepMins;
+                            orderDoc.merchantAcceptedAt = now;
+                            orderDoc.dispatchAt = new Date(now.getTime() + Math.max(0, prepMins - 5) * 60000);
+                            await orderDoc.save();
+
+                            await sendWhatsAppInteractiveButtons(
+                                replyTarget,
+                                `✅ تم قبول الطلب #${shortId} (وقت التجهيز ~${prepMins} دقيقة).\nسيتم إرسال أقرب كابتن قبل الجاهزية بـ 5 دقائق.\nاضغط الزر بالأسفل فور تجهيز الطلب:`,
+                                [{ id: `MERCHANT_READY:${orderDoc._id}`, title: '📦 الطلب جاهز الآن' }]
+                            );
+                            continue;
+                        }
+
+                        if (actionKey === 'MERCHANT_REJECT') {
+                            if (orderDoc.merchantStatus !== 'pending_merchant') {
+                                await sendWhatsAppReply(replyTarget, `تم التعامل مع الطلب #${shortId} مسبقاً.`);
+                                continue;
+                            }
+                            orderDoc.merchantStatus = 'rejected';
+                            orderDoc.status = 'cancelled';
+                            orderDoc.cancelledAt = new Date();
+                            await orderDoc.save();
+
+                            await sendWhatsAppReply(replyTarget, `تم الاعتذار عن الطلب #${shortId} وإبلاغ العميل فوراً.`);
+                            continue;
+                        }
+
+                        if (actionKey === 'MERCHANT_READY') {
+                            const now = new Date();
+                            orderDoc.merchantStatus = 'ready';
+                            orderDoc.merchantReadyAt = now;
+                            orderDoc.dispatchAt = now;
+                            await orderDoc.save();
+
+                            await sendWhatsAppReply(replyTarget, `📦 تم تأكيد جاهزية الطلب #${shortId} ✅ وتم توجيهه لأقرب كابتن فوراً.`);
+                            continue;
+                        }
+                    }
+
+                    // أوامر فتح/إغلاق الشيفت للمطاعم المسجّلة في SARH Go (لفتح نافذة الـ 24 ساعة المجانية في Meta)
+                    if (senderPhone && msg?.type === 'text' && /^(جاهز|مفتوح|فتح|مغلق|قفل)$/i.test(bodyText)) {
+                        const merchantDoc = await RiderMerchant.findOne({ phone: senderPhone });
+                        if (merchantDoc) {
+                            const opening = /^(جاهز|مفتوح|فتح)$/i.test(bodyText);
+                            merchantDoc.isOpen = opening;
+                            await merchantDoc.save();
+                            await sendWhatsAppReply(
+                                replyTarget,
+                                opening
+                                    ? `أهلاً بك يا «${merchantDoc.name}» ✅\nتم فتح استقبال أوردرات SARH Go بنجاح! أي طلب جديد هيوصلك هنا فوراً بكارت موافقة بضغطة واحدة.`
+                                    : `تم إغلاق استقبال أوردرات «${merchantDoc.name}» مؤقتاً 🔒\nابعت كلمة «جاهز» في أي وقت لفتحه تاني.`
+                            );
+                            continue;
+                        }
+                    }
 
                     // تفعيل حساب أو استعادة PIN لـ SARH Go (GO-XXXXX)
                     if (goMatch) {
