@@ -28,6 +28,7 @@ import {
     publicGetMerchants,
     customerCreateMerchantOrder,
     customerSubmitPaymentProof,
+    customerRespondProposal,
     loginRiderMerchant,
     getMerchantOrders,
     merchantOrderAction,
@@ -132,6 +133,7 @@ router.post('/public/places/search-log', publicLogPlaceSearch);
 router.post('/public/places/suggest', riderOrderRateLimiter, publicSuggestPlace);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
 router.patch('/customer/orders/:orderId/payment-proof', protectRiderCustomer, customerSubmitPaymentProof);
+router.patch('/customer/orders/:orderId/respond-proposal', protectRiderCustomer, customerRespondProposal);
 router.post('/merchant/login', authRateLimiter, loginRiderMerchant);
 router.get('/merchant/orders', protectRiderMerchant, getMerchantOrders);
 router.patch('/merchant/orders/:orderId/action', protectRiderMerchant, merchantOrderAction);
