@@ -2212,7 +2212,7 @@ export const customerSubmitPaymentProof = async (req, res) => {
 export const merchantOrderAction = async (req, res) => {
     try {
         const { orderId } = req.params;
-        const { action, prepMinutes = 15 } = req.body || {};
+        const { action, prepMinutes = 15, reason = '', note = '', proposedOrderAmount } = req.body || {};
         const order = await DeliveryOrder.findOne({ _id: orderId, merchantId: req.riderMerchant._id });
         if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
 
@@ -2255,11 +2255,29 @@ export const merchantOrderAction = async (req, res) => {
             }
             order.status = 'delivered';
             order.deliveredAt = new Date();
+        } else if (action === 'propose_change') {
+            const cleanNote = String(note || '').trim().slice(0, 300);
+            const hasNewAmount = proposedOrderAmount !== undefined && proposedOrderAmount !== null && proposedOrderAmount !== '';
+            const numAmount = hasNewAmount ? Number(proposedOrderAmount) : null;
+            if (hasNewAmount && (!Number.isFinite(numAmount) || numAmount < 0 || numAmount > 20000)) {
+                return res.status(400).json({ error: 'السعر المقترح غير صالح' });
+            }
+            if (!cleanNote && !hasNewAmount) {
+                return res.status(400).json({ error: 'يرجى كتابة السعر الجديد أو ملاحظة للعميل' });
+            }
+            order.merchantStatus = 'awaiting_customer_approval';
+            order.merchantProposalNote = cleanNote;
+            order.proposedOrderAmount = hasNewAmount ? Math.round(numAmount) : order.orderAmount;
+            order.prepMinutes = Math.max(5, Math.min(60, Number(prepMinutes) || 15));
         } else if (action === 'reject') {
+            const cleanReason = String(reason || '').trim().slice(0, 200);
             order.merchantStatus = 'rejected';
             order.status = 'cancelled';
             order.cancelledAt = new Date();
-            order.cancelReason = `تم رفض الطلب من ${req.riderMerchant.name}`;
+            order.merchantRejectionReason = cleanReason;
+            order.cancelReason = cleanReason
+                ? `اعتذر مطعم ${req.riderMerchant.name}: ${cleanReason}`
+                : `اعتذر مطعم ${req.riderMerchant.name} عن تنفيذ الطلب`;
         } else {
             return res.status(400).json({ error: 'إجراء غير صالح' });
         }
@@ -2284,6 +2302,48 @@ export const merchantOrderAction = async (req, res) => {
     } catch (error) {
         console.error('merchantOrderAction Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث حالة الطلب' });
+    }
+};
+
+export const customerRespondProposal = async (req, res) => {
+    try {
+        const { orderId } = req.params;
+        const { decision } = req.body || {};
+        const order = await DeliveryOrder.findOne({ _id: orderId, customerId: req.riderCustomer._id });
+        if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
+        if (order.merchantStatus !== 'awaiting_customer_approval') {
+            return res.status(400).json({ error: 'لا يوجد تعديل بانتظار موافقتك حالياً' });
+        }
+
+        if (decision === 'cancel') {
+            order.status = 'cancelled';
+            order.cancelledAt = new Date();
+            order.cancelReason = 'إلغاء العميل بعد مراجعة تعديل المطعم';
+            await order.save();
+            return res.status(200).json({ message: 'تم إلغاء الطلب بناءً على رغبتك', order });
+        }
+
+        if (decision === 'approve') {
+            if (typeof order.proposedOrderAmount === 'number' && order.proposedOrderAmount >= 0) {
+                order.orderAmount = order.proposedOrderAmount;
+            }
+            order.proposedOrderAmount = null;
+            const mins = Math.max(5, Math.min(60, Number(order.prepMinutes) || 15));
+            if (order.paymentMethod === 'prepaid') {
+                order.merchantStatus = 'awaiting_payment';
+                order.paymentRequestedAt = new Date();
+            } else {
+                order.merchantStatus = 'preparing';
+                order.dispatchAt = new Date(Date.now() + Math.max(0, mins - 5) * 60 * 1000);
+            }
+            await order.save();
+            return res.status(200).json({ message: 'تمت موافقتك وجارٍ تجهيز الطلب ✅', order });
+        }
+
+        return res.status(400).json({ error: 'قرار غير صالح' });
+    } catch (error) {
+        console.error('customerRespondProposal Error:', error);
+        return res.status(500).json({ error: 'تعذر تنفيذ ردك على التعديل' });
     }
 };
 
