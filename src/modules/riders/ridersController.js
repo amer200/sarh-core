@@ -2144,6 +2144,67 @@ export const customerCreateMerchantOrder = async (req, res) => {
     }
 };
 
+export const merchantRequestRider = async (req, res) => {
+    try {
+        const merchant = req.riderMerchant;
+        const { customerName, customerPhone, dropoffAddress, orderAmount = 0, deliveryFee = 30, notes = '' } = req.body || {};
+        const cleanDropoff = String(dropoffAddress || '').trim();
+        const cleanPhone = normalizePhone(customerPhone || '');
+        if (!cleanDropoff || !cleanPhone) {
+            return res.status(400).json({ error: 'عنوان العميل ورقم موبايله مطلوبان لطلب طيّار' });
+        }
+
+        const cfg = await getOrCreateConfig(merchant.city || 'aswan');
+        const minFee = Math.max(30, Number(cfg.minDeliveryFee || 30));
+        const finalFee = Math.max(minFee, Math.round(Number(deliveryFee) || minFee));
+        const finalOrderAmt = Math.max(0, Math.round(Number(orderAmount) || 0));
+
+        const order = await DeliveryOrder.create({
+            city: merchant.city || 'aswan',
+            zone: 'مركز أسوان (من صحاري لحد دراو)',
+            requesterType: 'merchant',
+            serviceType: 'delivery',
+            merchantId: merchant._id,
+            merchantName: merchant.name,
+            merchantStatus: 'ready',
+            dispatchAt: new Date(),
+            pickupAddress: `${merchant.name} — ${merchant.address}`,
+            pickupCoords: merchant.coords,
+            pickupMapsUrl: merchant.coords?.lat ? `https://www.google.com/maps?q=${merchant.coords.lat},${merchant.coords.lng}` : '',
+            dropoffAddress: cleanDropoff,
+            customerName: String(customerName || 'عميل المطعم').trim(),
+            customerPhone: cleanPhone,
+            notes: String(notes || '').trim(),
+            distanceKm: 0,
+            minDeliveryFee: minFee,
+            orderAmount: finalOrderAmt,
+            deliveryFee: finalFee,
+            platformFee: Math.max(0, Number(cfg.defaultPlatformFee || 0)),
+            paymentMethod: 'cash_on_delivery'
+        });
+
+        void notifyAvailableRiders({
+            city: order.city,
+            title: `🏍️ أوردر توصيل جاهز من ${merchant.name} — ${order.deliveryFee} ج.م`,
+            body: `${order.pickupAddress} ← ${order.dropoffAddress}`,
+            data: {
+                type: 'merchant_ready',
+                orderId: String(order._id),
+                orderCode: order.orderCode,
+                deliveryFee: String(order.deliveryFee)
+            }
+        });
+
+        return res.status(201).json({
+            message: 'تم إرسال طلب الطيّار فوراً لكل كباتن أسوان! 🏍️',
+            order
+        });
+    } catch (error) {
+        console.error('merchantRequestRider Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال طلب الطيّار' });
+    }
+};
+
 export const merchantUpdateFcmToken = async (req, res) => {
     try {
         const fcmToken = String(req.body?.fcmToken || '').trim();
