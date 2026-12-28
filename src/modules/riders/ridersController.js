@@ -2147,7 +2147,7 @@ export const customerCreateMerchantOrder = async (req, res) => {
 export const merchantRequestRider = async (req, res) => {
     try {
         const merchant = req.riderMerchant;
-        const { customerName, customerPhone, dropoffAddress, orderAmount = 0, deliveryFee = 30, notes = '' } = req.body || {};
+        const { customerName, customerPhone, dropoffAddress, dropoffCoords, orderAmount = 0, deliveryFee = 30, notes = '' } = req.body || {};
         const cleanDropoff = String(dropoffAddress || '').trim();
         const cleanPhone = normalizePhone(customerPhone || '');
         if (!cleanDropoff || !cleanPhone) {
@@ -2155,7 +2155,8 @@ export const merchantRequestRider = async (req, res) => {
         }
 
         const cfg = await getOrCreateConfig(merchant.city || 'aswan');
-        const minFee = Math.max(30, Number(cfg.minDeliveryFee || 30));
+        const estimate = await computeFareEstimate(cfg, merchant.coords, dropoffCoords);
+        const minFee = Math.max(30, Number(estimate.minDeliveryFee || cfg.minDeliveryFee || 30));
         const finalFee = Math.max(minFee, Math.round(Number(deliveryFee) || minFee));
         const finalOrderAmt = Math.max(0, Math.round(Number(orderAmount) || 0));
 
@@ -2172,10 +2173,12 @@ export const merchantRequestRider = async (req, res) => {
             pickupCoords: merchant.coords,
             pickupMapsUrl: merchant.coords?.lat ? `https://www.google.com/maps?q=${merchant.coords.lat},${merchant.coords.lng}` : '',
             dropoffAddress: cleanDropoff,
+            dropoffCoords: dropoffCoords?.lat ? { lat: Number(dropoffCoords.lat), lng: Number(dropoffCoords.lng) } : { lat: null, lng: null },
+            dropoffMapsUrl: dropoffCoords?.lat ? `https://www.google.com/maps?q=${dropoffCoords.lat},${dropoffCoords.lng}` : '',
             customerName: String(customerName || 'عميل المطعم').trim(),
             customerPhone: cleanPhone,
             notes: String(notes || '').trim(),
-            distanceKm: 0,
+            distanceKm: estimate.distanceKm || 0,
             minDeliveryFee: minFee,
             orderAmount: finalOrderAmt,
             deliveryFee: finalFee,
