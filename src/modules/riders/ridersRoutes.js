@@ -37,6 +37,8 @@ import {
     merchantUpdatePayment,
     merchantUpdateFcmToken,
     adminCreateMerchant,
+    adminUpdateMerchant,
+    adminDeleteMerchant,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -145,6 +147,8 @@ router.patch('/merchant/fcm-token', protectRiderMerchant, merchantUpdateFcmToken
 // مسارات لوحة الإدارة والتوزيع (Super Admin)
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.post('/admin/merchants', protect, requireSuperAdmin, adminCreateMerchant);
+router.patch('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminUpdateMerchant);
+router.delete('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminDeleteMerchant);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
 router.get('/admin/riders/:riderId/documents', protect, requireSuperAdmin, adminGetRiderDocuments);
 router.patch('/admin/customers/:customerId/status', protect, requireSuperAdmin, adminUpdateCustomerStatus);

@@ -1840,12 +1840,15 @@ const countFreeOnlineRiders = async (city = 'aswan') => {
         status: { $in: ['accepted', 'picked_up'] },
         riderId: { $ne: null }
     });
-    return Rider.countDocuments({
+    const freeCount = await Rider.countDocuments({
         city: normalizedCity,
         status: 'active',
         isOnline: true,
-        lastSeenAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) },
-        _id: { $nin: busyRiderIds }
+        _id: { $nin: busyRiderIds },
+        $or: [
+            { lastSeenAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) } },
+            { fcmToken: { $type: 'string', $ne: '' }, lastSeenAt: { $gte: new Date(Date.now() - 60 * 60 * 1000) } }
+        ]
     });
     const pendingPrepCount = await DeliveryOrder.countDocuments({
         city: normalizedCity,
@@ -2475,6 +2478,52 @@ export const adminCreateMerchant = async (req, res) => {
     } catch (error) {
         console.error('adminCreateMerchant Error:', error);
         return res.status(500).json({ error: 'تعذر إضافة المحل' });
+    }
+};
+
+export const adminUpdateMerchant = async (req, res) => {
+    try {
+        const { merchantId } = req.params;
+        const { name, category, phone, address, isActive, isOpen, coords } = req.body || {};
+        const merchant = await RiderMerchant.findById(merchantId);
+        if (!merchant) return res.status(404).json({ error: 'المحل غير موجود' });
+
+        if (name !== undefined && String(name).trim()) merchant.name = String(name).trim();
+        if (category !== undefined && ['restaurant', 'pharmacy', 'supermarket', 'cafe'].includes(category)) {
+            merchant.category = category;
+        }
+        if (phone !== undefined && String(phone).trim()) {
+            const cleanPhone = normalizePhone(phone);
+            if (cleanPhone && cleanPhone !== merchant.phone) {
+                const exists = await RiderMerchant.findOne({ phone: cleanPhone, _id: { $ne: merchant._id } });
+                if (exists) return res.status(409).json({ error: 'هذا الرقم مسجّل لمحل آخر بالفعل' });
+                merchant.phone = cleanPhone;
+            }
+        }
+        if (address !== undefined && String(address).trim()) merchant.address = String(address).trim();
+        if (typeof isActive === 'boolean') merchant.isActive = isActive;
+        if (typeof isOpen === 'boolean') merchant.isOpen = isOpen;
+        if (coords?.lat && coords?.lng) {
+            merchant.coords = { lat: Number(coords.lat), lng: Number(coords.lng) };
+        }
+
+        await merchant.save();
+        return res.status(200).json({ merchant });
+    } catch (error) {
+        console.error('adminUpdateMerchant Error:', error);
+        return res.status(500).json({ error: 'تعذر تعديل بيانات المحل' });
+    }
+};
+
+export const adminDeleteMerchant = async (req, res) => {
+    try {
+        const { merchantId } = req.params;
+        const deleted = await RiderMerchant.findByIdAndDelete(merchantId);
+        if (!deleted) return res.status(404).json({ error: 'المحل غير موجود' });
+        return res.status(200).json({ message: `تم حذف «${deleted.name}» بنجاح`, deletedId: merchantId });
+    } catch (error) {
+        console.error('adminDeleteMerchant Error:', error);
+        return res.status(500).json({ error: 'تعذر حذف المحل' });
     }
 };
 
