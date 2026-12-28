@@ -19,6 +19,8 @@ export function toWhatsAppEgyptNumber(phone) {
 
 const SALES_WHATSAPP_NUMBER = '01152306375';
 const SALES_WHATSAPP_LINK = 'https://wa.me/201152306375';
+// حفظ حالة انتظار رد نصي من المطعم (سبب اعتذار أو تعديل سعر/ملاحظة) لمدة 10 دقائق
+const merchantPendingReply = new Map();
 
 async function notifyTelegramWhatsApp({ senderName, senderRaw, senderPhone, senderUsername, fromUserId, sessionPhone, msgType, bodyText, isActivation }) {
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -179,8 +181,8 @@ export async function sendMerchantNewOrderWhatsApp(merchant, order) {
     ].join('\n');
 
     const res = await sendWhatsAppInteractiveButtons(waPhone, bodyText, [
-        { id: `MERCHANT_ACCEPT_15:${order._id}`, title: '✅ قبول (15 د)' },
-        { id: `MERCHANT_ACCEPT_30:${order._id}`, title: '✅ قبول (30 د)' },
+        { id: `MERCHANT_ACCEPT_20:${order._id}`, title: '✅ قبول (20 د)' },
+        { id: `MERCHANT_PROPOSE:${order._id}`, title: '✏️ تعديل / ملاحظة' },
         { id: `MERCHANT_REJECT:${order._id}`, title: '❌ اعتذار' }
     ]);
 
@@ -290,12 +292,12 @@ export const handleWhatsAppWebhook = async (req, res) => {
                             continue;
                         }
 
-                        if (actionKey === 'MERCHANT_ACCEPT_15' || actionKey === 'MERCHANT_ACCEPT_30') {
+                        if (actionKey === 'MERCHANT_ACCEPT_15' || actionKey === 'MERCHANT_ACCEPT_20' || actionKey === 'MERCHANT_ACCEPT_30') {
                             if (orderDoc.merchantStatus !== 'pending_merchant') {
                                 await sendWhatsAppReply(replyTarget, `تم التعامل مع الطلب #${shortId} مسبقاً.`);
                                 continue;
                             }
-                            const prepMins = actionKey === 'MERCHANT_ACCEPT_30' ? 30 : 15;
+                            const prepMins = actionKey === 'MERCHANT_ACCEPT_30' ? 30 : actionKey === 'MERCHANT_ACCEPT_20' ? 20 : 15;
                             const now = new Date();
                             orderDoc.merchantStatus = 'preparing';
                             orderDoc.prepMinutes = prepMins;
@@ -311,6 +313,26 @@ export const handleWhatsAppWebhook = async (req, res) => {
                             continue;
                         }
 
+                        if (actionKey === 'MERCHANT_PROPOSE') {
+                            if (orderDoc.merchantStatus !== 'pending_merchant') {
+                                await sendWhatsAppReply(replyTarget, `تم التعامل مع الطلب #${shortId} مسبقاً.`);
+                                continue;
+                            }
+                            const rKey = senderPhone || resolvedUserId;
+                            if (rKey) {
+                                merchantPendingReply.set(rKey, {
+                                    type: 'propose_change',
+                                    orderId: String(orderDoc._id),
+                                    expiresAt: Date.now() + 10 * 60 * 1000
+                                });
+                            }
+                            await sendWhatsAppReply(
+                                replyTarget,
+                                `✏️ لتعديل سعر الطلب #${shortId} أو إرسال ملاحظة للعميل، اكتب رسالة واحدة الآن (مثال: 95 الشاورما خلصت والبديل كريب) وهتوصل للعميل فوراً للموافقة.`
+                            );
+                            continue;
+                        }
+
                         if (actionKey === 'MERCHANT_REJECT') {
                             if (orderDoc.merchantStatus !== 'pending_merchant') {
                                 await sendWhatsAppReply(replyTarget, `تم التعامل مع الطلب #${shortId} مسبقاً.`);
@@ -319,9 +341,22 @@ export const handleWhatsAppWebhook = async (req, res) => {
                             orderDoc.merchantStatus = 'rejected';
                             orderDoc.status = 'cancelled';
                             orderDoc.cancelledAt = new Date();
+                            orderDoc.cancelReason = `اعتذر مطعم ${orderDoc.merchantName || ''} عن تنفيذ الطلب`.trim();
                             await orderDoc.save();
 
-                            await sendWhatsAppReply(replyTarget, `تم الاعتذار عن الطلب #${shortId} وإبلاغ العميل فوراً.`);
+                            const rKey = senderPhone || resolvedUserId;
+                            if (rKey) {
+                                merchantPendingReply.set(rKey, {
+                                    type: 'reject_reason',
+                                    orderId: String(orderDoc._id),
+                                    expiresAt: Date.now() + 10 * 60 * 1000
+                                });
+                            }
+
+                            await sendWhatsAppReply(
+                                replyTarget,
+                                `تم الاعتذار عن الطلب #${shortId} وإبلاغ العميل ✅\nلو حابب تضيف سبب الاعتذار للعميل (اختياري) اكتبه الآن في رسالة (مثال: الصنف خلصان).`
+                            );
                             continue;
                         }
 
@@ -334,6 +369,48 @@ export const handleWhatsAppWebhook = async (req, res) => {
 
                             await sendWhatsAppReply(replyTarget, `📦 تم تأكيد جاهزية الطلب #${shortId} ✅ وتم توجيهه لأقرب كابتن فوراً.`);
                             continue;
+                        }
+                    }
+
+                    // معالجة الرد النصي المنتظر من المطعم (سبب اعتذار أو تعديل سعر/ملاحظة)
+                    const pendingKey = senderPhone || resolvedUserId;
+                    const pendingState = pendingKey ? merchantPendingReply.get(pendingKey) : null;
+                    if (
+                        pendingState &&
+                        pendingState.expiresAt > Date.now() &&
+                        msg?.type === 'text' &&
+                        bodyText &&
+                        !codeMatch &&
+                        !resetMatch &&
+                        !goMatch &&
+                        !/^(جاهز|مفتوح|فتح|مغلق|قفل)$/i.test(bodyText)
+                    ) {
+                        merchantPendingReply.delete(pendingKey);
+                        const targetOrder = await DeliveryOrder.findById(pendingState.orderId);
+                        if (targetOrder) {
+                            const sId = String(targetOrder._id).slice(-4).toUpperCase();
+                            if (pendingState.type === 'reject_reason') {
+                                const cleanReason = bodyText.slice(0, 200);
+                                targetOrder.merchantRejectionReason = cleanReason;
+                                targetOrder.cancelReason = `اعتذر مطعم ${targetOrder.merchantName || ''}: ${cleanReason}`.trim();
+                                await targetOrder.save();
+                                await sendWhatsAppReply(replyTarget, `تم حفظ سبب الاعتذار للطلب #${sId} وإظهاره للعميل ✅`);
+                                continue;
+                            }
+                            if (pendingState.type === 'propose_change' && targetOrder.merchantStatus === 'pending_merchant') {
+                                const priceMatch = bodyText.match(/^(\d+(?:\.\d+)?)\s*(.*)$/);
+                                const newAmt = priceMatch ? Math.round(Number(priceMatch[1])) : targetOrder.orderAmount;
+                                const noteText = (priceMatch ? priceMatch[2] : bodyText).trim().slice(0, 300);
+                                targetOrder.merchantStatus = 'awaiting_customer_approval';
+                                targetOrder.proposedOrderAmount = newAmt;
+                                targetOrder.merchantProposalNote = noteText || `تم تعديل سعر الطلب إلى ${newAmt} ج.م`;
+                                await targetOrder.save();
+                                await sendWhatsAppReply(
+                                    replyTarget,
+                                    `تم إرسال التعديل للطلب #${sId} (${newAmt} ج.م) للعميل بنجاح ✅ وبانتظار موافقته الآن.`
+                                );
+                                continue;
+                            }
                         }
                     }
 
