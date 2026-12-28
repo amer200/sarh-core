@@ -338,8 +338,14 @@ export const handleWhatsAppWebhook = async (req, res) => {
                     }
 
                     // أوامر فتح/إغلاق الشيفت للمطاعم المسجّلة في SARH Go (لفتح نافذة الـ 24 ساعة المجانية في Meta)
-                    if (senderPhone && msg?.type === 'text' && /^(جاهز|مفتوح|فتح|مغلق|قفل)$/i.test(bodyText)) {
-                        const merchantDoc = await RiderMerchant.findOne({ phone: senderPhone });
+                    if (msg?.type === 'text' && /^(جاهز|مفتوح|فتح|مغلق|قفل)$/i.test(bodyText)) {
+                        const localEg = senderPhone.startsWith('20') && senderPhone.length === 12
+                            ? `0${senderPhone.slice(2)}`
+                            : senderPhone;
+                        const phoneCandidates = Array.from(new Set([senderPhone, localEg, senderPhone ? `+${senderPhone}` : ''].filter(Boolean)));
+                        const merchantDoc = phoneCandidates.length > 0
+                            ? await RiderMerchant.findOne({ phone: { $in: phoneCandidates } })
+                            : null;
                         if (merchantDoc) {
                             const opening = /^(جاهز|مفتوح|فتح)$/i.test(bodyText);
                             merchantDoc.isOpen = opening;
@@ -352,6 +358,11 @@ export const handleWhatsAppWebhook = async (req, res) => {
                             );
                             continue;
                         }
+                        await sendWhatsAppReply(
+                            replyTarget,
+                            'هذا الرقم غير مسجّل كمطعم/محل في SARH Go حالياً. لتفعيل مطعمك أو محلك على SARH Go أسوان، تواصل مع فريقنا.'
+                        );
+                        continue;
                     }
 
                     // تفعيل حساب أو استعادة PIN لـ SARH Go (GO-XXXXX)
