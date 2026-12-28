@@ -426,11 +426,17 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         if (merchantDoc) {
                             const opening = /^(جاهز|مفتوح|فتح)$/i.test(bodyText);
                             merchantDoc.isOpen = opening;
+                            if (opening) {
+                                merchantDoc.shiftEndsAt = new Date(Date.now() + 14 * 60 * 60 * 1000);
+                                merchantDoc.whatsappWindowEndsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                            } else {
+                                merchantDoc.shiftEndsAt = null;
+                            }
                             await merchantDoc.save();
                             await sendWhatsAppReply(
                                 replyTarget,
                                 opening
-                                    ? `أهلاً بك يا «${merchantDoc.name}» ✅\nتم فتح استقبال أوردرات SARH Go بنجاح! أي طلب جديد هيوصلك هنا فوراً بكارت موافقة بضغطة واحدة.`
+                                    ? `أهلاً بك يا «${merchantDoc.name}» ✅\nتم فتح استقبال أوردرات SARH Go لمدة 14 ساعة متواصلة! أي طلب جديد هيوصلك هنا فوراً بكارت موافقة بضغطة واحدة.`
                                     : `تم إغلاق استقبال أوردرات «${merchantDoc.name}» مؤقتاً 🔒\nابعت كلمة «جاهز» في أي وقت لفتحه تاني.`
                             );
                             continue;

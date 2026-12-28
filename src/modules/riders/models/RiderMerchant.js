@@ -50,6 +50,14 @@ const riderMerchantSchema = new mongoose.Schema({
         type: Boolean,
         default: true
     },
+    shiftEndsAt: {
+        type: Date,
+        default: null
+    },
+    whatsappWindowEndsAt: {
+        type: Date,
+        default: null
+    },
     isActive: {
         type: Boolean,
         default: true,
