@@ -2414,7 +2414,7 @@ export const merchantOrderAction = async (req, res) => {
 export const customerRespondProposal = async (req, res) => {
     try {
         const { orderId } = req.params;
-        const { decision } = req.body || {};
+        const { decision, items, freeTextOrder } = req.body || {};
         const order = await DeliveryOrder.findOne({ _id: orderId, customerId: req.riderCustomer._id });
         if (!order) return res.status(404).json({ error: 'الطلب غير موجود' });
         if (order.merchantStatus !== 'awaiting_customer_approval') {
@@ -2427,6 +2427,58 @@ export const customerRespondProposal = async (req, res) => {
             order.cancelReason = 'إلغاء العميل بعد مراجعة تعديل المطعم';
             await order.save();
             return res.status(200).json({ message: 'تم إلغاء الطلب بناءً على رغبتك', order });
+        }
+
+        if (decision === 'edit_items') {
+            const merchant = await RiderMerchant.findById(order.merchantId);
+            if (!merchant) return res.status(404).json({ error: 'المطعم غير موجود' });
+
+            const menuMap = new Map();
+            for (const mItem of merchant.menu || []) {
+                menuMap.set(String(mItem.name || '').trim().toLowerCase(), mItem);
+            }
+
+            const rawItems = Array.isArray(items) ? items : [];
+            const cleanItems = [];
+            let newTotal = 0;
+            for (const it of rawItems) {
+                const key = String(it?.name || '').trim().toLowerCase();
+                const qty = Math.max(0, Math.min(50, Math.round(Number(it?.qty) || 0)));
+                if (!key || qty <= 0) continue;
+                const dbItem = menuMap.get(key);
+                if (!dbItem || dbItem.isAvailable === false) {
+                    return res.status(400).json({ error: `الصنف «${it.name}» غير متاح حالياً في المنيو` });
+                }
+                const unitPrice = Math.max(0, Number(dbItem.price) || 0);
+                cleanItems.push({ name: dbItem.name, price: unitPrice, qty });
+                newTotal += unitPrice * qty;
+            }
+            const cleanFreeText = String(freeTextOrder ?? order.freeTextOrder ?? '').trim().slice(0, 400);
+            if (cleanItems.length === 0 && !cleanFreeText) {
+                return res.status(400).json({ error: 'يرجى اختيار صنف واحد على الأقل أو كتابة طلبك' });
+            }
+
+            order.items = cleanItems;
+            order.freeTextOrder = cleanFreeText;
+            order.orderAmount = Math.round(newTotal);
+            order.proposedOrderAmount = null;
+            order.merchantProposalNote = '';
+            order.merchantStatus = 'pending_merchant';
+            await order.save();
+
+            sendMerchantNewOrderWhatsApp(merchant, order).catch(() => {});
+            if (merchant.fcmToken) {
+                const shortId = String(order._id).slice(-4).toUpperCase();
+                sendPushToMerchantToken({
+                    merchantId: merchant._id,
+                    fcmToken: merchant.fcmToken,
+                    title: `✏️ العميل عدّل الطلب #${shortId} — ${order.orderAmount} ج.م`,
+                    body: `${order.customerName}: تم تعديل الأصناف وبانتظار موافقتك`,
+                    data: { type: 'merchant_new_order', orderId: String(order._id) }
+                }).catch(() => {});
+            }
+
+            return res.status(200).json({ message: 'تم إرسال طلبك المعدّل للمطعم بنجاح ✅', order });
         }
 
         if (decision === 'approve') {
