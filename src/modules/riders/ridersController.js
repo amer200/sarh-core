@@ -2523,7 +2523,7 @@ export const adminCreateMerchant = async (req, res) => {
 export const adminUpdateMerchant = async (req, res) => {
     try {
         const { merchantId } = req.params;
-        const { name, category, phone, address, isActive, isOpen, coords } = req.body || {};
+        const { name, category, phone, address, isActive, isOpen, coords, menu } = req.body || {};
         const merchant = await RiderMerchant.findById(merchantId);
         if (!merchant) return res.status(404).json({ error: 'المحل غير موجود' });
 
@@ -2544,6 +2544,16 @@ export const adminUpdateMerchant = async (req, res) => {
         if (typeof isOpen === 'boolean') merchant.isOpen = isOpen;
         if (coords?.lat && coords?.lng) {
             merchant.coords = { lat: Number(coords.lat), lng: Number(coords.lng) };
+        }
+        if (Array.isArray(menu)) {
+            merchant.menu = menu
+                .filter((it) => it && String(it.name || '').trim())
+                .map((it) => ({
+                    name: String(it.name).trim(),
+                    price: Math.max(0, Number(it.price) || 0),
+                    category: String(it.category || 'عام').trim(),
+                    isAvailable: it.isAvailable !== false
+                }));
         }
 
         await merchant.save();
