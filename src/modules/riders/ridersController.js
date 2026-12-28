@@ -11,7 +11,12 @@ import RiderOtpSession from './models/RiderOtpSession.js';
 import RiderMerchant from './models/RiderMerchant.js';
 import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
-import { sendMerchantNewOrderWhatsApp, sendMerchantCaptainClaimedWhatsApp } from '../webhook/whatsappWebhookController.js';
+import {
+    sendMerchantNewOrderWhatsApp,
+    sendMerchantCaptainClaimedWhatsApp,
+    sendWhatsAppReply,
+    toWhatsAppEgyptNumber
+} from '../webhook/whatsappWebhookController.js';
 import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken, sendPushToMerchantToken } from './fcmService.js';
 
 const toCairoDayKey = (date = new Date()) =>
@@ -1872,21 +1877,50 @@ const sendTelegramAlert = (text) => {
 
 const expireStaleMerchantOrders = async () => {
     const cutoff = new Date(Date.now() - 7 * 60 * 1000);
-    await DeliveryOrder.updateMany(
-        {
-            status: 'pending',
-            merchantStatus: 'pending_merchant',
-            createdAt: { $lte: cutoff }
-        },
-        {
-            $set: {
-                status: 'cancelled',
-                merchantStatus: 'rejected',
-                cancelledAt: new Date(),
-                cancelReason: 'المطعم مشغول حالياً — انتهت مهلة التأكيد (7 دقائق)'
+    const stalePending = await DeliveryOrder.find({
+        status: 'pending',
+        merchantStatus: 'pending_merchant',
+        createdAt: { $lte: cutoff }
+    }).select('_id merchantId').lean().catch(() => []);
+
+    if (stalePending.length > 0) {
+        const staleIds = stalePending.map((o) => o._id);
+        await DeliveryOrder.updateMany(
+            { _id: { $in: staleIds }, status: 'pending', merchantStatus: 'pending_merchant' },
+            {
+                $set: {
+                    status: 'cancelled',
+                    merchantStatus: 'rejected',
+                    cancelledAt: new Date(),
+                    cancelReason: 'المطعم مشغول حالياً — انتهت مهلة التأكيد (7 دقائق)'
+                }
+            }
+        ).catch(() => {});
+
+        // Auto-Pause: إيقاف استقبال الطلبات مؤقتاً للمطاعم التي لم ترد خلال 7 دقائق
+        const merchantIds = Array.from(new Set(stalePending.map((o) => String(o.merchantId || '')).filter(Boolean)));
+        if (merchantIds.length > 0) {
+            const pausedMerchants = await RiderMerchant.find({ _id: { $in: merchantIds }, isOpen: true })
+                .select('_id name phone')
+                .lean()
+                .catch(() => []);
+            if (pausedMerchants.length > 0) {
+                await RiderMerchant.updateMany(
+                    { _id: { $in: pausedMerchants.map((m) => m._id) } },
+                    { $set: { isOpen: false, shiftEndsAt: null } }
+                ).catch(() => {});
+                for (const m of pausedMerchants) {
+                    const waPhone = toWhatsAppEgyptNumber(m.phone);
+                    if (waPhone) {
+                        sendWhatsAppReply(
+                            waPhone,
+                            `⚠️ تم إيقاف استقبال طلبات «${m.name}» مؤقتاً لعدم الرد على آخر طلب خلال 7 دقائق.\nابعت كلمة «جاهز» في أي وقت لإعادة الفتح فوراً.`
+                        ).catch(() => {});
+                    }
+                }
             }
         }
-    ).catch(() => {});
+    }
 
     // إلغاء تلقائي لطلبات الدفع المسبق التي لم يُرفع إثباتها خلال 10 دقائق من موافقة المطعم
     const payCutoff = new Date(Date.now() - 10 * 60 * 1000);
@@ -1938,7 +1972,12 @@ export const publicGetMerchants = async (req, res) => {
                 .lean(),
             countFreeOnlineRiders(city)
         ]);
-        return res.status(200).json({ merchants, freeOnlineRiders });
+        const nowMs = Date.now();
+        const normalizedMerchants = merchants.map((m) => {
+            const shiftExpired = Boolean(m.shiftEndsAt && new Date(m.shiftEndsAt).getTime() <= nowMs);
+            return { ...m, isOpen: Boolean(m.isOpen && !shiftExpired) };
+        });
+        return res.status(200).json({ merchants: normalizedMerchants, freeOnlineRiders });
     } catch (error) {
         console.error('publicGetMerchants Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل قائمة المطاعم والمحلات' });
