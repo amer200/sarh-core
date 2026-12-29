@@ -79,7 +79,9 @@ import {
     publicLogPlaceSearch,
     publicSuggestPlace,
     adminGetPlacesIntel,
-    adminUpdatePlaceStatus
+    adminUpdatePlaceStatus,
+    publicTrackEvent,
+    adminGetAnalytics
 } from './ridersController.js';
 
 const router = express.Router();
@@ -134,6 +136,7 @@ router.get('/public/merchants', publicGetMerchants);
 router.get('/public/places', publicGetApprovedPlaces);
 router.post('/public/places/search-log', publicLogPlaceSearch);
 router.post('/public/places/suggest', riderOrderRateLimiter, publicSuggestPlace);
+router.post('/public/track', riderOrderRateLimiter, publicTrackEvent);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
 router.patch('/customer/orders/:orderId/payment-proof', protectRiderCustomer, customerSubmitPaymentProof);
 router.patch('/customer/orders/:orderId/respond-proposal', protectRiderCustomer, customerRespondProposal);
@@ -164,6 +167,7 @@ router.patch('/admin/reset-pin', protect, requireSuperAdmin, adminResetPin);
 router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockPhone);
 router.patch('/admin/config', protect, requireSuperAdmin, adminUpdateConfig);
 router.get('/admin/places-intel', protect, requireSuperAdmin, adminGetPlacesIntel);
+router.get('/admin/analytics', protect, requireSuperAdmin, adminGetAnalytics);
 router.patch('/admin/places/:placeId/status', protect, requireSuperAdmin, adminUpdatePlaceStatus);
 
 export default router;

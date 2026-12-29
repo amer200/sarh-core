@@ -11,6 +11,7 @@ import RiderOtpSession from './models/RiderOtpSession.js';
 import RiderMerchant from './models/RiderMerchant.js';
 import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
+import AnalyticsEvent from './models/AnalyticsEvent.js';
 import {
     sendMerchantNewOrderWhatsApp,
     sendMerchantCaptainClaimedWhatsApp,
@@ -2892,6 +2893,105 @@ export const publicSuggestPlace = async (req, res) => {
     } catch (error) {
         console.error('publicSuggestPlace Error:', error);
         return res.status(500).json({ error: 'تعذر إرسال الاقتراح حالياً' });
+    }
+};
+
+const ALLOWED_ANALYTICS_EVENTS = new Set([
+    'page_view',
+    'click',
+    'tab_switch',
+    'otp_request',
+    'login',
+    'merchant_open',
+    'cart_add',
+    'order_submit'
+]);
+
+export const publicTrackEvent = async (req, res) => {
+    try {
+        const { sessionId, event, page = '/', label = '', source = 'direct' } = req.body || {};
+        const cleanEvent = String(event || '').trim();
+        const cleanSid = String(sessionId || '').trim().slice(0, 64);
+        if (!cleanSid || !ALLOWED_ANALYTICS_EVENTS.has(cleanEvent)) {
+            return res.status(204).end();
+        }
+        await AnalyticsEvent.create({
+            sessionId: cleanSid,
+            event: cleanEvent,
+            page: String(page || '/').trim().slice(0, 80),
+            label: String(label || '').trim().slice(0, 120),
+            source: String(source || 'direct').trim().toLowerCase().slice(0, 40)
+        });
+        return res.status(204).end();
+    } catch {
+        return res.status(204).end();
+    }
+};
+
+export const adminGetAnalytics = async (req, res) => {
+    try {
+        const days = Math.max(1, Math.min(30, Number(req.query.days) || 7));
+        const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+        const [
+            totalEvents,
+            uniqueSessions,
+            funnelAgg,
+            topPages,
+            topSources,
+            topLabels,
+            recentEvents
+        ] = await Promise.all([
+            AnalyticsEvent.countDocuments({ createdAt: { $gte: since } }),
+            AnalyticsEvent.distinct('sessionId', { createdAt: { $gte: since } }),
+            AnalyticsEvent.aggregate([
+                { $match: { createdAt: { $gte: since } } },
+                { $group: { _id: '$event', sessions: { $addToSet: '$sessionId' }, hits: { $sum: 1 } } },
+                { $project: { _id: 0, event: '$_id', uniqueSessions: { $size: '$sessions' }, hits: 1 } }
+            ]),
+            AnalyticsEvent.aggregate([
+                { $match: { createdAt: { $gte: since }, event: 'page_view' } },
+                { $group: { _id: '$page', views: { $sum: 1 }, sessions: { $addToSet: '$sessionId' } } },
+                { $project: { _id: 0, page: '$_id', views: 1, uniqueVisitors: { $size: '$sessions' } } },
+                { $sort: { views: -1 } },
+                { $limit: 10 }
+            ]),
+            AnalyticsEvent.aggregate([
+                { $match: { createdAt: { $gte: since }, event: 'page_view' } },
+                { $group: { _id: '$source', sessions: { $addToSet: '$sessionId' }, views: { $sum: 1 } } },
+                { $project: { _id: 0, source: '$_id', visitors: { $size: '$sessions' }, views: 1 } },
+                { $sort: { visitors: -1 } },
+                { $limit: 10 }
+            ]),
+            AnalyticsEvent.aggregate([
+                { $match: { createdAt: { $gte: since }, label: { $ne: '' }, event: { $in: ['click', 'merchant_open', 'cart_add', 'tab_switch'] } } },
+                { $group: { _id: { event: '$event', label: '$label' }, count: { $sum: 1 } } },
+                { $project: { _id: 0, event: '$_id.event', label: '$_id.label', count: 1 } },
+                { $sort: { count: -1 } },
+                { $limit: 12 }
+            ]),
+            AnalyticsEvent.find({ createdAt: { $gte: since } })
+                .sort({ createdAt: -1 })
+                .limit(30)
+                .lean()
+        ]);
+
+        const funnelMap = {};
+        for (const f of funnelAgg) funnelMap[f.event] = { uniqueSessions: f.uniqueSessions, hits: f.hits };
+
+        return res.status(200).json({
+            days,
+            totalEvents,
+            uniqueVisitors: uniqueSessions.length,
+            funnel: funnelMap,
+            topPages,
+            topSources,
+            topLabels,
+            recentEvents
+        });
+    } catch (error) {
+        console.error('adminGetAnalytics Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل تحليلات العملاء' });
     }
 };
 
