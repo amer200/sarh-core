@@ -211,6 +211,64 @@ export const sendPushToMerchantToken = async ({ merchantId, fcmToken, title, bod
     }
 };
 
+export const broadcastPushToCustomers = async ({ city = 'aswan', title, body, data = {} }) => {
+    const messaging = getMessaging();
+    if (!messaging) {
+        return { configured: false, attempted: 0, sent: 0, failed: 0 };
+    }
+    const RiderCustomer = (await import('./models/RiderCustomer.js')).default;
+    const customers = await RiderCustomer.find({
+        city: String(city || 'aswan').toLowerCase().trim(),
+        status: { $ne: 'blocked' },
+        fcmToken: { $type: 'string', $ne: '' }
+    }).select('_id fcmToken').lean();
+
+    if (!customers.length) {
+        return { configured: true, attempted: 0, sent: 0, failed: 0 };
+    }
+
+    let sent = 0;
+    let failed = 0;
+    const invalidIds = [];
+
+    for (let i = 0; i < customers.length; i += 400) {
+        const chunk = customers.slice(i, i + 400);
+        const tokens = chunk.map((c) => c.fcmToken);
+        const resp = await messaging.sendEachForMulticast({
+            tokens,
+            notification: {
+                title: String(title || 'صَرْح جو — أسوان'),
+                body: String(body || '')
+            },
+            data: stringifyDataPayload({ ...data, type: 'marketing_broadcast' }),
+            android: {
+                priority: 'high',
+                notification: {
+                    defaultSound: true,
+                    defaultVibrateTimings: true,
+                    visibility: 'public'
+                }
+            }
+        });
+        sent += resp.successCount;
+        failed += resp.failureCount;
+        resp.responses.forEach((r, idx) => {
+            if (!r.success && isInvalidTokenError(r.error)) {
+                invalidIds.push(chunk[idx]._id);
+            }
+        });
+    }
+
+    if (invalidIds.length > 0) {
+        await RiderCustomer.updateMany(
+            { _id: { $in: invalidIds } },
+            { $set: { fcmToken: null } }
+        ).catch(() => {});
+    }
+
+    return { configured: true, attempted: customers.length, sent, failed };
+};
+
 export const notifyAvailableRiders = async ({ city = 'aswan', title, body, data = {} }) => {
     try {
         const messaging = getMessaging();
