@@ -16,7 +16,8 @@ import {
     sendMerchantNewOrderWhatsApp,
     sendMerchantCaptainClaimedWhatsApp,
     sendWhatsAppReply,
-    toWhatsAppEgyptNumber
+    toWhatsAppEgyptNumber,
+    sendDailyMerchantShiftReminders
 } from '../webhook/whatsappWebhookController.js';
 import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken, sendPushToMerchantToken } from './fcmService.js';
 
@@ -2678,6 +2679,19 @@ export const adminUpdateMerchant = async (req, res) => {
     } catch (error) {
         console.error('adminUpdateMerchant Error:', error);
         return res.status(500).json({ error: 'تعذر تعديل بيانات المحل' });
+    }
+};
+
+export const adminRemindMerchantsOpen = async (req, res) => {
+    try {
+        const result = await sendDailyMerchantShiftReminders();
+        return res.status(200).json({
+            message: `تم إرسال التذكير لـ ${result.sent} من ${result.total} مطعم ✅`,
+            ...result
+        });
+    } catch (error) {
+        console.error('adminRemindMerchantsOpen Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال التذكير للمطاعم' });
     }
 };
 

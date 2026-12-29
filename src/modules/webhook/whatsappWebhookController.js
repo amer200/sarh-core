@@ -212,6 +212,55 @@ export async function sendMerchantCaptainClaimedWhatsApp(merchant, order, rider)
     );
 }
 
+export async function sendDailyMerchantShiftReminders() {
+    const merchants = await RiderMerchant.find({ isActive: true }).select('_id name phone').lean();
+    const token = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    const templateName = String(process.env.WHATSAPP_DAILY_REMINDER_TEMPLATE || '').trim();
+    const results = { total: merchants.length, sent: 0, failed: 0 };
+
+    for (const m of merchants) {
+        const waPhone = toWhatsAppEgyptNumber(m.phone);
+        if (!waPhone) {
+            results.failed += 1;
+            continue;
+        }
+        const bodyText = `صباح الخير في «${m.name}» ☀️\nتذكير سريع: اضغط الزر بالأسفل (أو ابعت كلمة «جاهز») عشان مطعمكم يظهر مفتوح لعملاء أسوان ويستقبل طلبات النهاردة على صَرْح جو 🍔🚀`;
+        let res = await sendWhatsAppInteractiveButtons(waPhone, bodyText, [
+            { id: `MERCHANT_SHIFT_OPEN:${m._id}`, title: '🟢 جاهز لشغل النهاردة' }
+        ]);
+
+        if (!res.ok && templateName && token && phoneNumberId) {
+            try {
+                const tplResp = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        messaging_product: 'whatsapp',
+                        to: waPhone,
+                        type: 'template',
+                        template: {
+                            name: templateName,
+                            language: { code: 'ar' }
+                        }
+                    })
+                });
+                res = { ok: tplResp.ok };
+            } catch {
+                res = { ok: false };
+            }
+        }
+
+        if (res.ok) results.sent += 1;
+        else results.failed += 1;
+    }
+
+    return results;
+}
+
 export const verifyWhatsAppWebhook = (req, res) => {
     const mode = req.query['hub.mode'];
     const token = req.query['hub.verify_token'];
@@ -282,6 +331,21 @@ export const handleWhatsAppWebhook = async (req, res) => {
 
                     // معالجة ضغطات أزرار كارت موافقة المطاعم (SARH Go Merchant Bot)
                     const buttonReplyId = msg?.type === 'interactive' ? (msg.interactive?.button_reply?.id || '') : '';
+                    if (buttonReplyId.startsWith('MERCHANT_SHIFT_OPEN:')) {
+                        const targetMerchantId = buttonReplyId.split(':')[1];
+                        const merchantDoc = targetMerchantId ? await RiderMerchant.findById(targetMerchantId) : null;
+                        if (merchantDoc) {
+                            merchantDoc.isOpen = true;
+                            merchantDoc.shiftEndsAt = new Date(Date.now() + 14 * 60 * 60 * 1000);
+                            merchantDoc.whatsappWindowEndsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                            await merchantDoc.save();
+                            await sendWhatsAppReply(
+                                replyTarget,
+                                `أهلاً بك يا «${merchantDoc.name}» ✅\nتم فتح استقبال أوردرات SARH Go لمدة 14 ساعة متواصلة! يوم شغل موفق 🍔🚀`
+                            );
+                        }
+                        continue;
+                    }
                     if (buttonReplyId.startsWith('MERCHANT_')) {
                         const [actionKey, targetOrderId] = buttonReplyId.split(':');
                         const orderDoc = targetOrderId ? await DeliveryOrder.findById(targetOrderId) : null;

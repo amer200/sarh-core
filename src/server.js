@@ -6,6 +6,7 @@ import LoungeShift from './modules/lounge/models/LoungeShift.js';
 import LoungeSession from './modules/lounge/models/LoungeSession.js';
 import Tenant from './models/Tenant.js';
 import { runBootstrapSeed } from './seeders/bootstrapSeed.js';
+import { sendDailyMerchantShiftReminders } from './modules/webhook/whatsappWebhookController.js';
 
 const PORT = process.env.PORT || 5000;
 const CENTRAL_DB_URI = process.env.CENTRAL_DB_URI || 'mongodb://127.0.0.1:27017/sarh_central';
@@ -37,6 +38,19 @@ mongoose.connect(CENTRAL_DB_URI)
             .catch((initErr) => {
                 console.error('⚠️ SARH bootstrap initialization warning:', initErr);
             });
+
+        // جدولة يومية خفيفة لتذكير المطاعم بفتح الشيفت الساعة 11:00 صباحاً بتوقيت القاهرة (UTC+2 = 09:00 UTC)
+        let lastReminderDay = '';
+        setInterval(() => {
+            const cairoNow = new Date(Date.now() + 2 * 60 * 60 * 1000);
+            const dayKey = cairoNow.toISOString().slice(0, 10);
+            if (cairoNow.getUTCHours() === 11 && cairoNow.getUTCMinutes() < 10 && lastReminderDay !== dayKey) {
+                lastReminderDay = dayKey;
+                sendDailyMerchantShiftReminders()
+                    .then((r) => console.log('🔔 Daily merchant shift reminders:', r))
+                    .catch((e) => console.error('Daily reminder error:', e.message));
+            }
+        }, 5 * 60 * 1000);
     })
     .catch((err) => {
         console.error('❌ Database connection failed:', err);
