@@ -20,6 +20,7 @@ import {
     sendDailyMerchantShiftReminders
 } from '../webhook/whatsappWebhookController.js';
 import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken, sendPushToMerchantToken, broadcastPushToCustomers } from './fcmService.js';
+import { getVapidPublicKey, broadcastWebPushToCustomers } from './webPushService.js';
 
 const toCairoDayKey = (date = new Date()) =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(date));
@@ -2696,6 +2697,27 @@ export const customerUpdateFcmToken = async (req, res) => {
     }
 };
 
+export const publicGetVapidKey = (req, res) => {
+    return res.status(200).json({ publicKey: getVapidPublicKey() });
+};
+
+export const customerUpdateWebPush = async (req, res) => {
+    try {
+        const sub = req.body?.subscription;
+        if (!sub || !sub.endpoint || !sub.keys?.p256dh || !sub.keys?.auth) {
+            return res.status(400).json({ error: 'بيانات اشتراك الإشعارات غير صالحة' });
+        }
+        await RiderCustomer.updateOne(
+            { _id: req.riderCustomer._id },
+            { $set: { webPushSubscription: sub } }
+        );
+        return res.status(200).json({ ok: true });
+    } catch (error) {
+        console.error('customerUpdateWebPush Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ اشتراك الإشعارات' });
+    }
+};
+
 export const adminBroadcastCustomerPush = async (req, res) => {
     try {
         const { title, body, city = 'aswan', merchantId = '' } = req.body || {};
@@ -2704,17 +2726,28 @@ export const adminBroadcastCustomerPush = async (req, res) => {
         if (!cleanTitle || !cleanBody) {
             return res.status(400).json({ error: 'العنوان ونص الإشعار مطلوبان' });
         }
-        const result = await broadcastPushToCustomers({
-            city,
-            title: cleanTitle,
-            body: cleanBody,
-            data: merchantId ? { merchantId: String(merchantId) } : {}
-        });
+        const [fcmRes, webRes] = await Promise.all([
+            broadcastPushToCustomers({
+                city,
+                title: cleanTitle,
+                body: cleanBody,
+                data: merchantId ? { merchantId: String(merchantId) } : {}
+            }),
+            broadcastWebPushToCustomers({
+                city,
+                title: cleanTitle,
+                body: cleanBody,
+                url: '/riders/order'
+            })
+        ]);
+        const totalSent = (fcmRes.sent || 0) + (webRes.sent || 0);
+        const totalAttempted = (fcmRes.attempted || 0) + (webRes.attempted || 0);
         return res.status(200).json({
-            message: result.configured
-                ? `تم إرسال الإشعار إلى ${result.sent} من ${result.attempted} عميل مفعلين للإشعارات ✅`
-                : 'Firebase FCM غير مفعّل في متغيرات السيرفر',
-            ...result
+            message: `تم إرسال الإشعار إلى ${totalSent} من ${totalAttempted} عميل ✅ (متصفح: ${webRes.sent} | تطبيق: ${fcmRes.sent})`,
+            sent: totalSent,
+            attempted: totalAttempted,
+            fcm: fcmRes,
+            webPush: webRes
         });
     } catch (error) {
         console.error('adminBroadcastCustomerPush Error:', error);

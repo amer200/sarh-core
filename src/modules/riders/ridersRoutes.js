@@ -42,6 +42,8 @@ import {
     adminDeleteMerchant,
     adminRemindMerchantsOpen,
     customerUpdateFcmToken,
+    customerUpdateWebPush,
+    publicGetVapidKey,
     adminBroadcastCustomerPush,
     publicEstimateFare,
     publicCreateOrder,
@@ -98,6 +100,7 @@ router.post('/customer/register', authRateLimiter, registerRiderCustomer);
 router.post('/customer/login', authRateLimiter, loginRiderCustomer);
 router.get('/customer/me', protectRiderCustomer, getRiderCustomerProfile);
 router.patch('/customer/fcm-token', protectRiderCustomer, customerUpdateFcmToken);
+router.patch('/customer/web-push', protectRiderCustomer, customerUpdateWebPush);
 router.post('/customer/addresses', protectRiderCustomer, addCustomerAddress);
 router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAddress);
 router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
@@ -141,6 +144,7 @@ router.get('/public/places', publicGetApprovedPlaces);
 router.post('/public/places/search-log', publicLogPlaceSearch);
 router.post('/public/places/suggest', riderOrderRateLimiter, publicSuggestPlace);
 router.post('/public/track', riderOrderRateLimiter, publicTrackEvent);
+router.get('/public/vapid-key', publicGetVapidKey);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
 router.patch('/customer/orders/:orderId/payment-proof', protectRiderCustomer, customerSubmitPaymentProof);
 router.patch('/customer/orders/:orderId/respond-proposal', protectRiderCustomer, customerRespondProposal);
