@@ -40,6 +40,7 @@ import {
     adminCreateMerchant,
     adminUpdateMerchant,
     adminDeleteMerchant,
+    adminRemindMerchantsOpen,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -152,6 +153,7 @@ router.post('/merchant/request-rider', protectRiderMerchant, merchantRequestRide
 // مسارات لوحة الإدارة والتوزيع (Super Admin)
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.post('/admin/merchants', protect, requireSuperAdmin, adminCreateMerchant);
+router.post('/admin/merchants/remind-open', protect, requireSuperAdmin, adminRemindMerchantsOpen);
 router.patch('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminUpdateMerchant);
 router.delete('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminDeleteMerchant);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
