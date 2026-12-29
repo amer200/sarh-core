@@ -55,7 +55,8 @@ const riderCustomerSchema = new mongoose.Schema({
     },
     ratingSum: { type: Number, default: 0 },
     ratingCount: { type: Number, default: 0 },
-    ratingAvg: { type: Number, default: 5.0 }
+    ratingAvg: { type: Number, default: 5.0 },
+    fcmToken: { type: String, default: null, trim: true }
 }, { timestamps: true });
 
 export default mongoose.model('RiderCustomer', riderCustomerSchema);

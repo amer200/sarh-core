@@ -41,6 +41,8 @@ import {
     adminUpdateMerchant,
     adminDeleteMerchant,
     adminRemindMerchantsOpen,
+    customerUpdateFcmToken,
+    adminBroadcastCustomerPush,
     publicEstimateFare,
     publicCreateOrder,
     publicTrackOrder,
@@ -95,6 +97,7 @@ router.post('/customer/reset-pin/confirm', authRateLimiter, confirmCustomerReset
 router.post('/customer/register', authRateLimiter, registerRiderCustomer);
 router.post('/customer/login', authRateLimiter, loginRiderCustomer);
 router.get('/customer/me', protectRiderCustomer, getRiderCustomerProfile);
+router.patch('/customer/fcm-token', protectRiderCustomer, customerUpdateFcmToken);
 router.post('/customer/addresses', protectRiderCustomer, addCustomerAddress);
 router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAddress);
 router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
@@ -154,6 +157,7 @@ router.post('/merchant/request-rider', protectRiderMerchant, merchantRequestRide
 router.get('/admin/overview', protect, requireSuperAdmin, adminGetOverview);
 router.post('/admin/merchants', protect, requireSuperAdmin, adminCreateMerchant);
 router.post('/admin/merchants/remind-open', protect, requireSuperAdmin, adminRemindMerchantsOpen);
+router.post('/admin/broadcast-push', protect, requireSuperAdmin, adminBroadcastCustomerPush);
 router.patch('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminUpdateMerchant);
 router.delete('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminDeleteMerchant);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
