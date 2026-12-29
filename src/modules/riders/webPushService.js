@@ -1,6 +1,9 @@
 // src/modules/riders/webPushService.js
-import webpush from 'web-push';
+import { createRequire } from 'module';
 import RiderCustomer from './models/RiderCustomer.js';
+
+const require = createRequire(import.meta.url);
+const webpush = require('web-push');
 
 const VAPID_PUBLIC_KEY =
     process.env.VAPID_PUBLIC_KEY ||
