@@ -238,12 +238,15 @@ export const broadcastPushToCustomers = async ({ city = 'aswan', title, body, da
             tokens,
             notification: {
                 title: String(title || 'صَرْح جو — أسوان'),
-                body: String(body || '')
+                body: String(body || ''),
+                imageUrl: 'https://sarh-eg.vercel.app/sarh-go-og.png'
             },
             data: stringifyDataPayload({ ...data, type: 'marketing_broadcast' }),
             android: {
                 priority: 'high',
                 notification: {
+                    color: '#F97316',
+                    imageUrl: 'https://sarh-eg.vercel.app/sarh-go-og.png',
                     defaultSound: true,
                     defaultVibrateTimings: true,
                     visibility: 'public'
