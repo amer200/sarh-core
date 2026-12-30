@@ -609,10 +609,10 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         goSession.status = 'verified';
                         await goSession.save();
 
-                        const customerApkUrl = 'https://github.com/amer200/sarh-frontend/releases/download/v1.0.0-sarh-go/SARH-Go.apk';
+                        const sarhGoUrl = 'https://sarh-eg.vercel.app/go';
                         await sendWhatsAppReply(
                             replyTarget,
-                            `أهلاً بك في صَرْح Go أسوان! 🏍️🎉\nتم تفعيل حسابك «${customer.name}» بنجاح.\nارجع للصفحة دلوقتي وهتدخلك أوتوماتيك لطلب طيّارك في ثواني.\n\n📲 ولأسرع تجربة وعشان توصلك عروضنا وإشعارات طلباتك لحظياً ببلاش، حمّل تطبيق الأندرويد من هنا:\n${customerApkUrl}`
+                            `أهلاً بك في صَرْح Go أسوان! 🏍️🎉\nتم تفعيل حسابك «${customer.name}» بنجاح.\nارجع للصفحة دلوقتي وهتدخلك أوتوماتيك لطلب طيّارك في ثواني.\n\n📲 ولأسرع تجربة وعشان توصلك عروضنا وإشعارات طلباتك لحظياً ببلاش، حمّل تطبيق الأندرويد أو اطلب مباشرة من موقعنا:\n${sarhGoUrl}`
                         );
                         continue;
                     }
