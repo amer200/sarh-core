@@ -88,7 +88,9 @@ import {
     publicTrackEvent,
     adminGetAnalytics,
     adminGetWhatsAppLogs,
-    adminGetWhatsAppMedia
+    adminGetWhatsAppMedia,
+    publicSubmitMerchantSurvey,
+    adminGetMerchantSurveys
 } from './ridersController.js';
 
 const router = express.Router();
@@ -114,6 +116,7 @@ router.post('/customer/orders/:orderId/rate-merchant', protectRiderCustomer, cus
 // مسارات العميل والمحل العامة (التسعير + إرسال الطلب + المتابعة + الـ Boost)
 router.post('/public/estimate', publicEstimateFare);
 router.post('/public/orders', riderOrderRateLimiter, optionalRiderCustomer, publicCreateOrder);
+router.post('/public/merchant-survey', riderOrderRateLimiter, publicSubmitMerchantSurvey);
 router.get('/public/orders/:trackingToken', publicTrackOrder);
 router.patch('/public/orders/:trackingToken/boost', publicBoostOrder);
 
@@ -182,6 +185,7 @@ router.get('/admin/places-intel', protect, requireSuperAdmin, adminGetPlacesInte
 router.get('/admin/analytics', protect, requireSuperAdmin, adminGetAnalytics);
 router.get('/admin/whatsapp-logs', protect, requireSuperAdmin, adminGetWhatsAppLogs);
 router.get('/admin/whatsapp-media/:mediaId', protect, requireSuperAdmin, adminGetWhatsAppMedia);
+router.get('/admin/merchant-surveys', protect, requireSuperAdmin, adminGetMerchantSurveys);
 router.patch('/admin/places/:placeId/status', protect, requireSuperAdmin, adminUpdatePlaceStatus);
 
 export default router;
