@@ -587,6 +587,7 @@ export const handleWhatsAppWebhook = async (req, res) => {
                         }
 
                         let customer = await RiderCustomer.findOne({ phone: goSession.phone });
+                        const waWindowEndsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
                         if (!customer) {
                             customer = await RiderCustomer.create({
                                 name: goSession.payload?.name || 'عميل صَرْح Go',
@@ -594,17 +595,24 @@ export const handleWhatsAppWebhook = async (req, res) => {
                                 pinHash: goSession.payload?.pinHash,
                                 accountType: goSession.payload?.accountType === 'merchant' ? 'merchant' : 'customer',
                                 city: goSession.payload?.city || 'aswan',
-                                lastLoginAt: new Date()
+                                lastLoginAt: new Date(),
+                                whatsappWindowEndsAt: waWindowEndsAt,
+                                whatsappReplyTarget: replyTarget
                             });
+                        } else {
+                            customer.whatsappWindowEndsAt = waWindowEndsAt;
+                            customer.whatsappReplyTarget = replyTarget;
+                            await customer.save();
                         }
 
                         goSession.customerId = customer._id;
                         goSession.status = 'verified';
                         await goSession.save();
 
+                        const customerApkUrl = 'https://github.com/amer200/sarh-frontend/releases/download/v1.0.0-sarh-go/SARH-Go.apk';
                         await sendWhatsAppReply(
                             replyTarget,
-                            `أهلاً بك في صَرْح Go أسوان! 🏍️🎉\nتم تفعيل حسابك «${customer.name}» بنجاح.\nارجع للصفحة دلوقتي وهتدخلك أوتوماتيك لطلب طيّارك في ثواني.`
+                            `أهلاً بك في صَرْح Go أسوان! 🏍️🎉\nتم تفعيل حسابك «${customer.name}» بنجاح.\nارجع للصفحة دلوقتي وهتدخلك أوتوماتيك لطلب طيّارك في ثواني.\n\n📲 ولأسرع تجربة وعشان توصلك عروضنا وإشعارات طلباتك لحظياً ببلاش، حمّل تطبيق الأندرويد من هنا:\n${customerApkUrl}`
                         );
                         continue;
                     }
