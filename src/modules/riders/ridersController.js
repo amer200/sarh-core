@@ -13,6 +13,7 @@ import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
 import AnalyticsEvent from './models/AnalyticsEvent.js';
 import WhatsAppMessageLog from './models/WhatsAppMessageLog.js';
+import MerchantSurvey from './models/MerchantSurvey.js';
 import {
     sendMerchantNewOrderWhatsApp,
     sendMerchantCaptainClaimedWhatsApp,
@@ -3143,6 +3144,78 @@ export const adminGetWhatsAppMedia = async (req, res) => {
     } catch (error) {
         console.error('adminGetWhatsAppMedia Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل الصورة' });
+    }
+};
+
+export const publicSubmitMerchantSurvey = async (req, res) => {
+    try {
+        const businessName = String(req.body?.businessName || '').trim().slice(0, 120);
+        const phone = String(req.body?.phone || '').trim().slice(0, 30);
+        const area = String(req.body?.area || '').trim().slice(0, 80);
+        const mainPain = String(req.body?.mainPain || '').trim().slice(0, 120);
+        const hasOwnRiders = String(req.body?.hasOwnRiders || '').trim().slice(0, 80);
+        const topFeature = String(req.body?.topFeature || '').trim().slice(0, 120);
+        const wantFreeMenu = String(req.body?.wantFreeMenu || '').trim().slice(0, 80);
+        const notes = String(req.body?.notes || '').trim().slice(0, 500);
+
+        if (!businessName || !phone) {
+            return res.status(400).json({ error: 'يرجى إدخال اسم المطعم/المحل ورقم التليفون' });
+        }
+
+        const doc = await MerchantSurvey.create({
+            businessName,
+            phone,
+            area,
+            mainPain,
+            hasOwnRiders,
+            topFeature,
+            wantFreeMenu,
+            notes,
+            city: 'aswan'
+        });
+
+        const botToken = process.env.TELEGRAM_BOT_TOKEN;
+        const chatId = process.env.TELEGRAM_CHAT_ID;
+        if (botToken && chatId) {
+            const msgLines = [
+                '🍔 رد جديد على استبيان مطاعم أسوان (SARH Go)',
+                `🏪 المكان: ${businessName}${area ? ` (${area})` : ''}`,
+                `📱 التليفون: ${phone}`,
+                mainPain ? `💢 أكبر مشكلة: ${mainPain}` : null,
+                hasOwnRiders ? `🏍️ الطيّارين: ${hasOwnRiders}` : null,
+                topFeature ? `⭐ أهم ميزة: ${topFeature}` : null,
+                wantFreeMenu ? `📋 تجهيز المنيو مجاناً: ${wantFreeMenu}` : null,
+                notes ? `📝 ملاحظة: ${notes}` : null
+            ].filter(Boolean);
+
+            fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chat_id: chatId,
+                    text: msgLines.join('\n'),
+                    disable_web_page_preview: true
+                })
+            }).catch(() => null);
+        }
+
+        return res.status(201).json({ ok: true, id: doc._id });
+    } catch (error) {
+        console.error('publicSubmitMerchantSurvey Error:', error);
+        return res.status(500).json({ error: 'تعذر حفظ الاستبيان، حاول مرة أخرى' });
+    }
+};
+
+export const adminGetMerchantSurveys = async (req, res) => {
+    try {
+        const surveys = await MerchantSurvey.find({ city: 'aswan' })
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .lean();
+        return res.status(200).json({ surveys });
+    } catch (error) {
+        console.error('adminGetMerchantSurveys Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل ردود استبيان المطاعم' });
     }
 };
 
