@@ -2722,12 +2722,39 @@ export const customerUpdateWebPush = async (req, res) => {
 
 export const adminBroadcastCustomerPush = async (req, res) => {
     try {
-        const { title, body, city = 'aswan', merchantId = '' } = req.body || {};
+        const { title, body, city = 'aswan', merchantId = '', target = 'customers' } = req.body || {};
         const cleanTitle = String(title || '').trim().slice(0, 100);
         const cleanBody = String(body || '').trim().slice(0, 260);
         if (!cleanTitle || !cleanBody) {
             return res.status(400).json({ error: 'العنوان ونص الإشعار مطلوبان' });
         }
+
+        if (target === 'riders') {
+            const riders = await Rider.find({
+                status: { $ne: 'blocked' },
+                fcmToken: { $exists: true, $nin: [null, ''] }
+            }).select('_id fcmToken').lean();
+
+            const results = await Promise.allSettled(
+                riders.map((r) =>
+                    sendPushToRiderToken({
+                        riderId: r._id,
+                        fcmToken: r.fcmToken,
+                        title: cleanTitle,
+                        body: cleanBody,
+                        data: { type: 'admin_broadcast' }
+                    })
+                )
+            );
+            const sent = results.filter((r) => r.status === 'fulfilled' && Boolean(r.value?.sent || r.value?.ok)).length;
+            return res.status(200).json({
+                message: `تم إرسال الإشعار إلى ${sent} من ${riders.length} كابتن ✅`,
+                sent,
+                attempted: riders.length,
+                target: 'riders'
+            });
+        }
+
         const [fcmRes, webRes] = await Promise.all([
             broadcastPushToCustomers({
                 city,
