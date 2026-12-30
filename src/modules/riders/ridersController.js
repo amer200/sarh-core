@@ -3283,3 +3283,56 @@ export const adminPurgeAllOrders = async (req, res) => {
         return res.status(500).json({ error: 'تعذر مسح الأوردرات' });
     }
 };
+
+export const adminBroadcastCustomerWhatsApp = async (req, res) => {
+    try {
+        const text = String(req.body?.message || '').trim();
+        if (!text) {
+            return res.status(400).json({ error: 'يرجى كتابة نص الرسالة أولاً' });
+        }
+
+        const now = Date.now();
+        const windowCutoff = new Date(now - 24 * 60 * 60 * 1000);
+        const customers = await RiderCustomer.find({ status: 'active' })
+            .select('name phone createdAt whatsappWindowEndsAt whatsappReplyTarget')
+            .lean();
+
+        const inWindow = [];
+        let expiredCount = 0;
+
+        for (const c of customers) {
+            const hasExplicitWindow = c.whatsappWindowEndsAt && new Date(c.whatsappWindowEndsAt).getTime() > now;
+            const withinInitial24h = !c.whatsappWindowEndsAt && c.createdAt && new Date(c.createdAt) > windowCutoff;
+            if (hasExplicitWindow || withinInitial24h) {
+                inWindow.push(c);
+            } else {
+                expiredCount += 1;
+            }
+        }
+
+        let sentCount = 0;
+        let failedCount = 0;
+        for (const c of inWindow) {
+            const target = c.whatsappReplyTarget || toWhatsAppEgyptNumber(c.phone);
+            if (!target) {
+                failedCount += 1;
+                continue;
+            }
+            const result = await sendWhatsAppReply(target, text);
+            if (result?.ok) sentCount += 1;
+            else failedCount += 1;
+        }
+
+        return res.status(200).json({
+            message: `تم إرسال رسالة الواتساب المجانية لـ ${sentCount} عميل ✅ | خارج نافذة الـ 24 ساعة: ${expiredCount}${failedCount ? ` | تعذر: ${failedCount}` : ''}`,
+            totalCustomers: customers.length,
+            inWindowCount: inWindow.length,
+            sentCount,
+            failedCount,
+            expiredCount
+        });
+    } catch (error) {
+        console.error('adminBroadcastCustomerWhatsApp Error:', error);
+        return res.status(500).json({ error: 'تعذر إرسال رسالة الواتساب للعملاء' });
+    }
+};
