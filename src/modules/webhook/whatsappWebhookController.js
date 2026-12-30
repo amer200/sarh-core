@@ -6,7 +6,14 @@ import RiderOtpSession from '../riders/models/RiderOtpSession.js';
 import RiderCustomer from '../riders/models/RiderCustomer.js';
 import RiderMerchant from '../riders/models/RiderMerchant.js';
 import DeliveryOrder from '../riders/models/DeliveryOrder.js';
+import WhatsAppMessageLog from '../riders/models/WhatsAppMessageLog.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
+
+function logWhatsAppMessage(entry) {
+    WhatsAppMessageLog.create(entry).catch((err) => {
+        console.error('WhatsAppMessageLog save error:', err.message);
+    });
+}
 import { normalizePhone } from '../../utils/phone.js';
 
 export function toWhatsAppEgyptNumber(phone) {
@@ -104,6 +111,12 @@ export async function sendWhatsAppReply(target, text) {
             console.error('WhatsApp reply failed:', resp.status, errText);
             return { ok: false, error: errText };
         }
+        logWhatsAppMessage({
+            direction: 'out',
+            phone: toPhone || recipientId,
+            messageType: 'text',
+            body: String(text || '')
+        });
         return { ok: true };
     } catch (err) {
         console.error('WhatsApp reply error:', err.message);
@@ -150,6 +163,13 @@ export async function sendWhatsAppInteractiveButtons(target, bodyText, buttons) 
             console.error('WhatsApp interactive failed:', resp.status, errText);
             return { ok: false, error: errText };
         }
+        const btnLabels = buttons.slice(0, 3).map((b) => `[${b.title}]`).join(' ');
+        logWhatsAppMessage({
+            direction: 'out',
+            phone: toPhone || recipientId,
+            messageType: 'interactive',
+            body: `${String(bodyText || '')}\n${btnLabels}`.trim()
+        });
         return { ok: true };
     } catch (err) {
         console.error('WhatsApp interactive error:', err.message);
@@ -302,6 +322,18 @@ export const handleWhatsAppWebhook = async (req, res) => {
                     const senderName = contact?.profile?.name || '';
                     const replyTarget = { to: senderRaw, recipient: resolvedUserId };
                     const bodyText = extractIncomingContent(msg);
+                    const allowedTypes = ['text', 'image', 'interactive', 'audio', 'video', 'document', 'button'];
+                    const loggedType = allowedTypes.includes(msg?.type) ? msg.type : 'other';
+                    const mediaObj = msg?.image || msg?.audio || msg?.video || msg?.document || null;
+                    logWhatsAppMessage({
+                        direction: 'in',
+                        phone: senderPhone || senderRaw || (senderUsername ? `@${senderUsername}` : resolvedUserId),
+                        contactName: senderName,
+                        messageType: loggedType,
+                        body: bodyText,
+                        mediaId: mediaObj?.id || '',
+                        mediaMimeType: mediaObj?.mime_type || ''
+                    });
                     const codeMatch = msg?.type === 'text' ? bodyText.match(/SARH-\d{5}/i) : null;
                     const resetMatch = msg?.type === 'text' ? bodyText.match(/RESET-\d{5}/i) : null;
                     const goMatch = msg?.type === 'text' ? bodyText.match(/GO-\d{5}/i) : null;

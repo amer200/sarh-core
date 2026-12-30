@@ -86,7 +86,9 @@ import {
     adminGetPlacesIntel,
     adminUpdatePlaceStatus,
     publicTrackEvent,
-    adminGetAnalytics
+    adminGetAnalytics,
+    adminGetWhatsAppLogs,
+    adminGetWhatsAppMedia
 } from './ridersController.js';
 
 const router = express.Router();
@@ -178,6 +180,8 @@ router.patch('/admin/block-phone', protect, requireSuperAdmin, adminToggleBlockP
 router.patch('/admin/config', protect, requireSuperAdmin, adminUpdateConfig);
 router.get('/admin/places-intel', protect, requireSuperAdmin, adminGetPlacesIntel);
 router.get('/admin/analytics', protect, requireSuperAdmin, adminGetAnalytics);
+router.get('/admin/whatsapp-logs', protect, requireSuperAdmin, adminGetWhatsAppLogs);
+router.get('/admin/whatsapp-media/:mediaId', protect, requireSuperAdmin, adminGetWhatsAppMedia);
 router.patch('/admin/places/:placeId/status', protect, requireSuperAdmin, adminUpdatePlaceStatus);
 
 export default router;

@@ -12,6 +12,7 @@ import RiderMerchant from './models/RiderMerchant.js';
 import RiderPlace from './models/RiderPlace.js';
 import PlaceSearchLog from './models/PlaceSearchLog.js';
 import AnalyticsEvent from './models/AnalyticsEvent.js';
+import WhatsAppMessageLog from './models/WhatsAppMessageLog.js';
 import {
     sendMerchantNewOrderWhatsApp,
     sendMerchantCaptainClaimedWhatsApp,
@@ -3079,6 +3080,69 @@ export const adminGetAnalytics = async (req, res) => {
     } catch (error) {
         console.error('adminGetAnalytics Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل تحليلات العملاء' });
+    }
+};
+
+export const adminGetWhatsAppLogs = async (req, res) => {
+    try {
+        const q = String(req.query.q || '').trim();
+        const limit = Math.min(200, Math.max(20, Number(req.query.limit) || 120));
+        const filter = {};
+        if (q) {
+            const safeRegex = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+            filter.$or = [
+                { phone: safeRegex },
+                { contactName: safeRegex },
+                { body: safeRegex }
+            ];
+        }
+        const logs = await WhatsAppMessageLog.find(filter)
+            .sort({ createdAt: -1 })
+            .limit(limit)
+            .lean();
+        return res.status(200).json({ logs });
+    } catch (error) {
+        console.error('adminGetWhatsAppLogs Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل سجل رسائل الواتساب' });
+    }
+};
+
+export const adminGetWhatsAppMedia = async (req, res) => {
+    try {
+        const mediaId = String(req.params.mediaId || '').trim();
+        const token = process.env.WHATSAPP_ACCESS_TOKEN;
+        if (!mediaId || !/^[a-zA-Z0-9_-]+$/.test(mediaId)) {
+            return res.status(400).json({ error: 'معرّف الميديا غير صالح' });
+        }
+        if (!token) {
+            return res.status(503).json({ error: 'WHATSAPP_ACCESS_TOKEN غير مضبوط' });
+        }
+
+        const metaResp = await fetch(`https://graph.facebook.com/v21.0/${mediaId}`, {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!metaResp.ok) {
+            return res.status(404).json({ error: 'تعذر العثور على الميديا في Meta' });
+        }
+        const metaData = await metaResp.json();
+        if (!metaData?.url) {
+            return res.status(404).json({ error: 'رابط الميديا غير متاح' });
+        }
+
+        const fileResp = await fetch(metaData.url, {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!fileResp.ok) {
+            return res.status(502).json({ error: 'تعذر تحميل الملف من Meta' });
+        }
+        const contentType = fileResp.headers.get('content-type') || metaData.mime_type || 'application/octet-stream';
+        const arrayBuf = await fileResp.arrayBuffer();
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'private, max-age=3600');
+        return res.send(Buffer.from(arrayBuf));
+    } catch (error) {
+        console.error('adminGetWhatsAppMedia Error:', error);
+        return res.status(500).json({ error: 'تعذر تحميل الصورة' });
     }
 };
 
