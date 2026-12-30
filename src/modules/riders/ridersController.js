@@ -30,6 +30,10 @@ const toCairoDayKey = (date = new Date()) =>
 const normalizePhone = (raw) => String(raw || '').replace(/[\s\-()]/g, '').trim();
 const isValidEgyptianMobile = (phone) => /^01[0125]\d{8}$/.test(phone);
 
+// حالة وسجل رحلات المحاكاة (معزولة تماماً في الذاكرة — لا تدخل قاعدة البيانات أو أي تقارير)
+let activeSimulatedOrder = null;
+const simulatedOrderLogs = [];
+
 const haversineKm = (lat1, lng1, lat2, lng2) => {
     const toRad = (v) => (v * Math.PI) / 180;
     const R = 6371;
@@ -1084,6 +1088,22 @@ export const getAvailableOrders = async (req, res) => {
             .limit(30)
             .lean();
 
+        if (activeSimulatedOrder && Date.now() >= activeSimulatedOrder.expiresAt) {
+            activeSimulatedOrder = null;
+        }
+        if (activeSimulatedOrder && activeSimulatedOrder.city === req.rider.city) {
+            const riderIdStr = String(req.rider._id);
+            if (!activeSimulatedOrder.log.viewers.some((v) => v.riderId === riderIdStr)) {
+                activeSimulatedOrder.log.viewers.push({
+                    riderId: riderIdStr,
+                    name: req.rider.name || 'كابتن',
+                    phone: req.rider.phone || '',
+                    at: new Date().toISOString()
+                });
+            }
+            orders.unshift(activeSimulatedOrder.order);
+        }
+
         return res.status(200).json({ orders });
     } catch (error) {
         console.error('getAvailableOrders Error:', error);
@@ -1115,6 +1135,38 @@ export const claimOrder = async (req, res) => {
             });
         }
         const { orderId } = req.params;
+
+        if (String(orderId || '').startsWith('sim_')) {
+            const riderIdStr = String(req.rider._id);
+            const targetLog =
+                (activeSimulatedOrder && activeSimulatedOrder.id === orderId ? activeSimulatedOrder.log : null) ||
+                simulatedOrderLogs.find((l) => l.id === orderId);
+            if (targetLog) {
+                if (!targetLog.viewers.some((v) => v.riderId === riderIdStr)) {
+                    targetLog.viewers.push({
+                        riderId: riderIdStr,
+                        name: req.rider.name || 'كابتن',
+                        phone: req.rider.phone || '',
+                        at: new Date().toISOString()
+                    });
+                }
+                if (!targetLog.clickers.some((c) => c.riderId === riderIdStr)) {
+                    targetLog.clickers.push({
+                        riderId: riderIdStr,
+                        name: req.rider.name || 'كابتن',
+                        phone: req.rider.phone || '',
+                        at: new Date().toISOString()
+                    });
+                }
+            }
+            if (activeSimulatedOrder && activeSimulatedOrder.id === orderId) {
+                activeSimulatedOrder = null;
+            }
+            return res.status(409).json({
+                code: 'ORDER_ALREADY_CLAIMED',
+                error: 'عذراً، الأوردر تم قبوله بالفعل من طيّار آخر أو لم يعد متاحاً.'
+            });
+        }
 
         const hasActiveOrder = await DeliveryOrder.exists({
             riderId: req.rider._id,
@@ -3362,4 +3414,86 @@ export const adminBroadcastCustomerWhatsApp = async (req, res) => {
         console.error('adminBroadcastCustomerWhatsApp Error:', error);
         return res.status(500).json({ error: 'تعذر إرسال رسالة الواتساب للعملاء' });
     }
+};
+
+export const adminTriggerSimulatedOrder = async (req, res) => {
+    try {
+        const rawDuration = Number(req.body?.durationSeconds || 5);
+        const durationSeconds = [5, 10, 15].includes(rawDuration) ? rawDuration : 5;
+        const city = String(req.body?.city || 'aswan').toLowerCase().trim();
+        const now = Date.now();
+        const simId = `sim_${now}`;
+        const orderCode = `RD-${String(now).slice(-3)}${Math.floor(1000 + Math.random() * 9000)}`;
+
+        const sampleRoutes = [
+            { merchant: 'مطعم أطلس', pickup: 'أطلس — شارع أبطال التحرير، أسوان', dropoff: 'كورنيش النيل — أمام فندق بسمة، أسوان', fee: 25 },
+            { merchant: 'صيدلية السادات', pickup: 'شارع السادات — بجوار مستشفى أسوان الجامعي', dropoff: 'العقاد — امتداد العقاد، أسوان', fee: 25 },
+            { merchant: 'طلب خاص سريع', pickup: 'شارع السوق السياحي — وسط البلد، أسوان', dropoff: 'المحمودية — أسوان', fee: 30 }
+        ];
+        const route = sampleRoutes[Math.floor(Math.random() * sampleRoutes.length)];
+
+        const logEntry = {
+            id: simId,
+            orderCode,
+            merchantName: route.merchant,
+            startedAt: new Date(now).toISOString(),
+            expiresAt: new Date(now + durationSeconds * 1000).toISOString(),
+            durationSeconds,
+            notifiedCount: 0,
+            viewers: [],
+            clickers: []
+        };
+
+        simulatedOrderLogs.unshift(logEntry);
+        if (simulatedOrderLogs.length > 10) simulatedOrderLogs.length = 10;
+
+        activeSimulatedOrder = {
+            id: simId,
+            city,
+            expiresAt: now + durationSeconds * 1000,
+            log: logEntry,
+            order: {
+                _id: simId,
+                orderCode,
+                serviceType: 'errand',
+                merchantName: route.merchant,
+                merchantStatus: 'none',
+                pickupAddress: route.pickup,
+                dropoffAddress: route.dropoff,
+                orderAmount: 0,
+                deliveryFee: route.fee,
+                distanceKm: 2.8,
+                boostCount: 0,
+                paymentMethod: 'cash_on_delivery',
+                createdAt: new Date(now).toISOString()
+            }
+        };
+
+        const fcmRes = await notifyAvailableRiders({
+            city,
+            title: '🔔 طلب جديد متاح الآن في أسوان!',
+            body: `${route.merchant} • أجر التوصيل ${route.fee} ج.م`,
+            data: { orderId: simId, type: 'new_order' }
+        }).catch(() => ({ sent: 0 }));
+
+        logEntry.notifiedCount = fcmRes?.sent || 0;
+
+        setTimeout(() => {
+            if (activeSimulatedOrder && activeSimulatedOrder.id === simId) {
+                activeSimulatedOrder = null;
+            }
+        }, durationSeconds * 1000);
+
+        return res.status(200).json({
+            message: `تم إطلاق الرحلة (${orderCode}) لمدة ${durationSeconds} ثواني ✅ | تم رنّ ${logEntry.notifiedCount} كابتن`,
+            log: logEntry
+        });
+    } catch (error) {
+        console.error('adminTriggerSimulatedOrder Error:', error);
+        return res.status(500).json({ error: 'تعذر إطلاق رحلة المحاكاة' });
+    }
+};
+
+export const adminGetSimulatedOrderLogs = async (_req, res) => {
+    return res.status(200).json({ logs: simulatedOrderLogs });
 };

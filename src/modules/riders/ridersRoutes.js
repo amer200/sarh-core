@@ -42,6 +42,8 @@ import {
     adminDeleteMerchant,
     adminRemindMerchantsOpen,
     adminBroadcastCustomerWhatsApp,
+    adminTriggerSimulatedOrder,
+    adminGetSimulatedOrderLogs,
     customerUpdateFcmToken,
     customerUpdateWebPush,
     publicGetVapidKey,
@@ -169,6 +171,8 @@ router.post('/admin/merchants', protect, requireSuperAdmin, adminCreateMerchant)
 router.post('/admin/merchants/remind-open', protect, requireSuperAdmin, adminRemindMerchantsOpen);
 router.post('/admin/broadcast-push', protect, requireSuperAdmin, adminBroadcastCustomerPush);
 router.post('/admin/broadcast-whatsapp', protect, requireSuperAdmin, adminBroadcastCustomerWhatsApp);
+router.post('/admin/simulated-order', protect, requireSuperAdmin, adminTriggerSimulatedOrder);
+router.get('/admin/simulated-order-logs', protect, requireSuperAdmin, adminGetSimulatedOrderLogs);
 router.patch('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminUpdateMerchant);
 router.delete('/admin/merchants/:merchantId', protect, requireSuperAdmin, adminDeleteMerchant);
 router.patch('/admin/riders/:riderId/status', protect, requireSuperAdmin, adminUpdateRiderStatus);
