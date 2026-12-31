@@ -1091,7 +1091,11 @@ export const getAvailableOrders = async (req, res) => {
         if (activeSimulatedOrder && Date.now() >= activeSimulatedOrder.expiresAt) {
             activeSimulatedOrder = null;
         }
-        if (activeSimulatedOrder && activeSimulatedOrder.city === req.rider.city) {
+        if (
+            activeSimulatedOrder &&
+            activeSimulatedOrder.city === req.rider.city &&
+            (!activeSimulatedOrder.targetRiderId || activeSimulatedOrder.targetRiderId === String(req.rider._id))
+        ) {
             const riderIdStr = String(req.rider._id);
             if (!activeSimulatedOrder.log.viewers.some((v) => v.riderId === riderIdStr)) {
                 activeSimulatedOrder.log.viewers.push({
@@ -1164,7 +1168,7 @@ export const claimOrder = async (req, res) => {
             }
             return res.status(409).json({
                 code: 'ORDER_ALREADY_CLAIMED',
-                error: 'عذراً، الأوردر تم قبوله بالفعل من طيّار آخر أو لم يعد متاحاً.'
+                error: 'تم القبول من كابتن آخر'
             });
         }
 
@@ -1199,7 +1203,7 @@ export const claimOrder = async (req, res) => {
         if (!claimed) {
             return res.status(409).json({
                 code: 'ORDER_ALREADY_CLAIMED',
-                error: 'عذراً، الأوردر تم قبوله بالفعل من طيّار آخر أو لم يعد متاحاً.'
+                error: 'تم القبول من كابتن آخر'
             });
         }
 
@@ -3418,27 +3422,39 @@ export const adminBroadcastCustomerWhatsApp = async (req, res) => {
 
 export const adminTriggerSimulatedOrder = async (req, res) => {
     try {
-        const rawDuration = Number(req.body?.durationSeconds || 5);
-        const durationSeconds = [5, 10, 15].includes(rawDuration) ? rawDuration : 5;
-        const city = String(req.body?.city || 'aswan').toLowerCase().trim();
+        const body = req.body || {};
+        const rawDuration = Number(body.durationSeconds || 5);
+        const durationSeconds = [5, 10, 15, 30].includes(rawDuration) ? rawDuration : 5;
+        const city = String(body.city || 'aswan').toLowerCase().trim();
         const now = Date.now();
         const simId = `sim_${now}`;
         const orderCode = `RD-${String(now).slice(-3)}${Math.floor(1000 + Math.random() * 9000)}`;
 
         const sampleRoutes = [
-            { merchant: 'مطعم أطلس', pickup: 'أطلس — شارع أبطال التحرير، أسوان', dropoff: 'كورنيش النيل — أمام فندق بسمة، أسوان', fee: 25 },
-            { merchant: 'صيدلية السادات', pickup: 'شارع السادات — بجوار مستشفى أسوان الجامعي', dropoff: 'العقاد — امتداد العقاد، أسوان', fee: 25 },
+            { merchant: 'مطعم أطلس', pickup: 'أطلس — شارع أبطال التحرير، أسوان', dropoff: 'كورنيش النيل — أمام فندق بسمة، أسوان', fee: 30 },
+            { merchant: 'صيدلية السادات', pickup: 'شارع السادات — بجوار مستشفى أسوان الجامعي', dropoff: 'العقاد — امتداد العقاد، أسوان', fee: 30 },
             { merchant: 'طلب خاص سريع', pickup: 'شارع السوق السياحي — وسط البلد، أسوان', dropoff: 'المحمودية — أسوان', fee: 30 }
         ];
-        const route = sampleRoutes[Math.floor(Math.random() * sampleRoutes.length)];
+        const fallback = sampleRoutes[Math.floor(Math.random() * sampleRoutes.length)];
+
+        const merchantName = String(body.merchantName || '').trim() || fallback.merchant;
+        const pickupAddress = String(body.pickupAddress || '').trim() || fallback.pickup;
+        const dropoffAddress = String(body.dropoffAddress || '').trim() || fallback.dropoff;
+        const serviceType = ['errand', 'restaurant', 'ride'].includes(body.serviceType) ? body.serviceType : 'errand';
+        const deliveryFee = Number.isFinite(Number(body.deliveryFee)) && Number(body.deliveryFee) > 0 ? Number(body.deliveryFee) : fallback.fee;
+        const orderAmount = Number.isFinite(Number(body.orderAmount)) && Number(body.orderAmount) >= 0 ? Number(body.orderAmount) : 0;
+        const distanceKm = Number.isFinite(Number(body.distanceKm)) && Number(body.distanceKm) > 0 ? Number(body.distanceKm) : 2.8;
+        const freeTextOrder = String(body.notes || '').trim();
+        const targetRiderId = String(body.targetRiderId || '').trim() || null;
 
         const logEntry = {
             id: simId,
             orderCode,
-            merchantName: route.merchant,
+            merchantName,
             startedAt: new Date(now).toISOString(),
             expiresAt: new Date(now + durationSeconds * 1000).toISOString(),
             durationSeconds,
+            targetRiderId,
             notifiedCount: 0,
             viewers: [],
             clickers: []
@@ -3450,33 +3466,48 @@ export const adminTriggerSimulatedOrder = async (req, res) => {
         activeSimulatedOrder = {
             id: simId,
             city,
+            targetRiderId,
             expiresAt: now + durationSeconds * 1000,
             log: logEntry,
             order: {
                 _id: simId,
                 orderCode,
-                serviceType: 'errand',
-                merchantName: route.merchant,
+                serviceType,
+                merchantName,
                 merchantStatus: 'none',
-                pickupAddress: route.pickup,
-                dropoffAddress: route.dropoff,
-                orderAmount: 0,
-                deliveryFee: route.fee,
-                distanceKm: 2.8,
+                pickupAddress,
+                dropoffAddress,
+                orderAmount,
+                deliveryFee,
+                distanceKm,
+                freeTextOrder,
                 boostCount: 0,
                 paymentMethod: 'cash_on_delivery',
                 createdAt: new Date(now).toISOString()
             }
         };
 
-        const fcmRes = await notifyAvailableRiders({
-            city,
-            title: '🔔 طلب جديد متاح الآن في أسوان!',
-            body: `${route.merchant} • أجر التوصيل ${route.fee} ج.م`,
-            data: { orderId: simId, type: 'new_order' }
-        }).catch(() => ({ sent: 0 }));
-
-        logEntry.notifiedCount = fcmRes?.sent || 0;
+        if (targetRiderId) {
+            const targetRider = await Rider.findById(targetRiderId).select('_id fcmToken').lean();
+            if (targetRider?.fcmToken) {
+                const oneRes = await sendPushToRiderToken({
+                    riderId: targetRider._id,
+                    fcmToken: targetRider.fcmToken,
+                    title: '🔔 طلب جديد متاح الآن في أسوان!',
+                    body: `${merchantName} • أجر التوصيل ${deliveryFee} ج.م`,
+                    data: { orderId: simId, type: 'new_order' }
+                }).catch(() => ({ sent: false }));
+                logEntry.notifiedCount = oneRes?.sent || oneRes?.ok ? 1 : 0;
+            }
+        } else {
+            const fcmRes = await notifyAvailableRiders({
+                city,
+                title: '🔔 طلب جديد متاح الآن في أسوان!',
+                body: `${merchantName} • أجر التوصيل ${deliveryFee} ج.م`,
+                data: { orderId: simId, type: 'new_order' }
+            }).catch(() => ({ sent: 0 }));
+            logEntry.notifiedCount = fcmRes?.sent || 0;
+        }
 
         setTimeout(() => {
             if (activeSimulatedOrder && activeSimulatedOrder.id === simId) {
