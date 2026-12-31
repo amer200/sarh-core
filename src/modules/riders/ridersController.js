@@ -3497,3 +3497,96 @@ export const adminTriggerSimulatedOrder = async (req, res) => {
 export const adminGetSimulatedOrderLogs = async (_req, res) => {
     return res.status(200).json({ logs: simulatedOrderLogs });
 };
+
+const ALLOWED_MAP_HOSTS = new Set([
+    'maps.app.goo.gl',
+    'goo.gl',
+    'maps.google.com',
+    'www.google.com',
+    'google.com'
+]);
+
+const extractCoordsFromUrl = (rawUrl) => {
+    const str = String(rawUrl || '');
+    const patterns = [
+        /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+        /@(-?\d+\.\d+),(-?\d+\.\d+)/,
+        /[?&](?:q|ll|destination|origin)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/i,
+        /\/place\/(-?\d+\.\d+),(-?\d+\.\d+)/
+    ];
+    for (const regex of patterns) {
+        const m = str.match(regex);
+        if (m) {
+            const lat = Number(m[1]);
+            const lng = Number(m[2]);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                return { lat, lng };
+            }
+        }
+    }
+    return null;
+};
+
+export const publicResolveMapLink = async (req, res) => {
+    try {
+        const rawInput = String(req.body?.url || '').trim();
+        const urlMatch = rawInput.match(/https?:\/\/[^\s]+/i);
+        if (!urlMatch) {
+            return res.status(400).json({ error: 'رابط خريطة غير صالح' });
+        }
+
+        let parsed;
+        try {
+            parsed = new URL(urlMatch[0]);
+        } catch {
+            return res.status(400).json({ error: 'رابط خريطة غير صالح' });
+        }
+
+        const host = parsed.hostname.toLowerCase();
+        if (parsed.protocol !== 'https:' || !ALLOWED_MAP_HOSTS.has(host)) {
+            return res.status(400).json({ error: 'يُسمح فقط بروابط خرائط جوجل الرسمية' });
+        }
+        if (host === 'goo.gl' && !parsed.pathname.startsWith('/maps')) {
+            return res.status(400).json({ error: 'يُسمح فقط بروابط خرائط جوجل الرسمية' });
+        }
+
+        let coords = extractCoordsFromUrl(parsed.toString());
+        if (!coords) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 4500);
+            try {
+                const resp = await fetch(parsed.toString(), {
+                    method: 'GET',
+                    redirect: 'follow',
+                    signal: controller.signal,
+                    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SARHGo/1.0)' }
+                });
+                clearTimeout(timer);
+                coords = extractCoordsFromUrl(resp.url);
+                if (!coords) {
+                    const html = (await resp.text().catch(() => '')).slice(0, 25000);
+                    coords = extractCoordsFromUrl(html);
+                }
+            } catch {
+                clearTimeout(timer);
+            }
+        }
+
+        if (!coords) {
+            return res.status(422).json({ error: 'تعذر استخراج الإحداثيات من هذا الرابط' });
+        }
+
+        const { lat, lng } = coords;
+        if (lat < 23.8 || lat > 24.6 || lng < 32.6 || lng > 33.2) {
+            return res.status(422).json({ error: 'الموقع المحدد خارج نطاق خدمة أسوان حالياً' });
+        }
+
+        return res.status(200).json({
+            lat: Math.round(lat * 100000) / 100000,
+            lng: Math.round(lng * 100000) / 100000
+        });
+    } catch (error) {
+        console.error('publicResolveMapLink Error:', error);
+        return res.status(500).json({ error: 'تعذر فك رابط الخريطة' });
+    }
+};

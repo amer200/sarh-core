@@ -44,6 +44,7 @@ import {
     adminBroadcastCustomerWhatsApp,
     adminTriggerSimulatedOrder,
     adminGetSimulatedOrderLogs,
+    publicResolveMapLink,
     customerUpdateFcmToken,
     customerUpdateWebPush,
     publicGetVapidKey,
@@ -151,6 +152,7 @@ router.get('/public/merchants', publicGetMerchants);
 router.get('/public/places', publicGetApprovedPlaces);
 router.post('/public/places/search-log', publicLogPlaceSearch);
 router.post('/public/places/suggest', riderOrderRateLimiter, publicSuggestPlace);
+router.post('/public/resolve-map-link', riderOrderRateLimiter, publicResolveMapLink);
 router.post('/public/track', riderOrderRateLimiter, publicTrackEvent);
 router.get('/public/vapid-key', publicGetVapidKey);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
