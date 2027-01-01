@@ -7,6 +7,8 @@ import PasswordReset from '../../models/PasswordReset.js';
 import DemoLead from '../../models/DemoLead.js';
 import RestaurantTable from '../../models/RestaurantTable.js';
 import Product from '../../models/Product.js';
+import LoungeRoom from '../lounge/models/LoungeRoom.js';
+import LoungeProduct from '../lounge/models/LoungeProduct.js';
 import { normalizePhone, buildPhoneLookupVariants } from '../../utils/phone.js';
 
 const WHATSAPP_BOT_NUMBER = process.env.WHATSAPP_BOT_NUMBER || '201202448635';
@@ -165,6 +167,83 @@ async function ensureDemoSandbox() {
             { tenantId: tenant._id, name: 'قهوة تركي', price: 25, costPrice: 6, category: 'مشروبات ساخنة', stock: 0, trackStock: false },
             { tenantId: tenant._id, name: 'شاي', price: 15, costPrice: 3, category: 'مشروبات ساخنة', stock: 0, trackStock: false },
             { tenantId: tenant._id, name: 'إندومي', price: 30, costPrice: 14, category: 'سناكس', stock: 24, trackStock: true }
+        ]).catch(() => {});
+    }
+
+    const existingLoungeRooms = await LoungeRoom.countDocuments({ tenantId: tenant._id, isActive: true });
+    if (existingLoungeRooms === 0) {
+        await LoungeRoom.insertMany([
+            {
+                tenantId: tenant._id,
+                name: 'PS5 - VIP 1',
+                category: 'بلايستيشن',
+                icon: '👑',
+                billingMode: 'ps',
+                deviceType: 'PS',
+                supportsPS4: false,
+                supportsPS5: true,
+                rates: { ps4Single: 30, ps4Multi: 45, ps5Single: 50, ps5Multi: 70, simPrice: 60 },
+                qrToken: crypto.randomBytes(8).toString('hex')
+            },
+            {
+                tenantId: tenant._id,
+                name: 'PS5 - غرفة 2',
+                category: 'بلايستيشن',
+                icon: '🎮',
+                billingMode: 'ps',
+                deviceType: 'PS',
+                supportsPS4: true,
+                supportsPS5: true,
+                rates: { ps4Single: 30, ps4Multi: 45, ps5Single: 45, ps5Multi: 65, simPrice: 60 },
+                qrToken: crypto.randomBytes(8).toString('hex')
+            },
+            {
+                tenantId: tenant._id,
+                name: 'PS4 - غرفة 3',
+                category: 'بلايستيشن',
+                icon: '🎮',
+                billingMode: 'ps',
+                deviceType: 'PS',
+                supportsPS4: true,
+                supportsPS5: false,
+                rates: { ps4Single: 25, ps4Multi: 35, ps5Single: 45, ps5Multi: 60, simPrice: 60 },
+                qrToken: crypto.randomBytes(8).toString('hex')
+            },
+            {
+                tenantId: tenant._id,
+                name: 'بلياردو 1',
+                category: 'بلياردو',
+                icon: '🎱',
+                billingMode: 'hourly',
+                minBillableMinutes: 30,
+                deviceType: 'PS',
+                supportsPS4: false,
+                supportsPS5: false,
+                rates: { ps4Single: 40, ps4Multi: 40, ps5Single: 40, ps5Multi: 40, simPrice: 40 },
+                qrToken: crypto.randomBytes(8).toString('hex')
+            },
+            {
+                tenantId: tenant._id,
+                name: 'ترابيزة كافيه 1',
+                category: 'كافيه',
+                icon: '☕',
+                billingMode: 'orders_only',
+                deviceType: 'PS',
+                supportsPS4: false,
+                supportsPS5: false,
+                rates: { ps4Single: 0, ps4Multi: 0, ps5Single: 0, ps5Multi: 0, simPrice: 0 },
+                qrToken: crypto.randomBytes(8).toString('hex')
+            }
+        ]).catch(() => {});
+    }
+
+    const existingLoungeProducts = await LoungeProduct.countDocuments({ tenantId: tenant._id, isActive: true });
+    if (existingLoungeProducts === 0) {
+        await LoungeProduct.insertMany([
+            { tenantId: tenant._id, name: 'بيبسي كانز', price: 20, type: 'order', isCountable: true, stock: 48 },
+            { tenantId: tenant._id, name: 'قهوة تركي', price: 25, type: 'order', isCountable: false, stock: 0 },
+            { tenantId: tenant._id, name: 'شاي', price: 15, type: 'order', isCountable: false, stock: 0 },
+            { tenantId: tenant._id, name: 'إندومي', price: 30, type: 'order', isCountable: true, stock: 24 }
         ]).catch(() => {});
     }
 
