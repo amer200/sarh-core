@@ -24,6 +24,11 @@ const whatsAppBotSessionSchema = new mongoose.Schema({
         default: 'main_menu',
         trim: true
     },
+    locationToken: {
+        type: String,
+        default: '',
+        index: true
+    },
     data: {
         type: mongoose.Schema.Types.Mixed,
         default: {}

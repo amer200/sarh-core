@@ -3,6 +3,7 @@ import express from 'express';
 import { protect, requireSuperAdmin } from '../../middlewares/auth.js';
 import { authRateLimiter, createRateLimiter } from '../../middlewares/security.js';
 import { protectRider, protectRiderCustomer, optionalRiderCustomer, protectRiderMerchant } from './riderAuthMiddleware.js';
+import { submitWhatsAppMapLocation } from '../webhook/whatsappGoBotService.js';
 
 const riderOrderRateLimiter = createRateLimiter({
     windowMs: 15 * 60 * 1000,
@@ -157,6 +158,7 @@ router.post('/public/places/search-log', publicLogPlaceSearch);
 router.post('/public/places/suggest', riderOrderRateLimiter, publicSuggestPlace);
 router.post('/public/resolve-map-link', riderOrderRateLimiter, publicResolveMapLink);
 router.post('/public/track', riderOrderRateLimiter, publicTrackEvent);
+router.post('/public/wa-location', riderOrderRateLimiter, submitWhatsAppMapLocation);
 router.get('/public/vapid-key', publicGetVapidKey);
 router.post('/customer/merchant-orders', riderOrderRateLimiter, protectRiderCustomer, customerCreateMerchantOrder);
 router.patch('/customer/orders/:orderId/payment-proof', protectRiderCustomer, customerSubmitPaymentProof);
