@@ -33,16 +33,16 @@ const haversineKm = (a, b) => {
     return Math.max(0.5, Number((2 * R * Math.asin(Math.sqrt(h))).toFixed(2)));
 };
 
-const estimateFee = async (pickupCoords, dropoffCoords, serviceType = 'delivery') => {
+const estimateFee = async (pickupCoords, dropoffCoords) => {
     const cfg = await RidersConfig.findOne({ city: 'aswan' }).lean().catch(() => null);
     const distanceKm = haversineKm(pickupCoords, dropoffCoords);
-    const base = Number(serviceType === 'ride' ? (cfg?.rideBaseFare ?? 15) : (cfg?.baseDeliveryFee ?? 20));
-    const perKm = Number(serviceType === 'ride' ? (cfg?.ridePerKm ?? 4) : (cfg?.perKmFee ?? 5));
-    const minFee = Number(cfg?.minDeliveryFee ?? 20);
-    const raw = Math.round(base + Math.max(0, distanceKm - 2) * perKm);
+    const pricePerKm = Number(cfg?.pricePerKm ?? 10);
+    const minFee = Number(cfg?.minDeliveryFee ?? 30);
+    const raw = Math.max(minFee, distanceKm * pricePerKm);
+    const rounded = Math.ceil(raw / 5) * 5;
     return {
         distanceKm,
-        deliveryFee: Math.max(minFee, raw),
+        deliveryFee: Math.max(minFee, rounded),
         platformFee: Math.max(0, Number(cfg?.defaultPlatformFee || 0))
     };
 };
@@ -142,7 +142,7 @@ const sendMerchantMenuPicker = async (senderRaw, merchant, categoryFilter = null
     const rows = slice.map((it, i) => ({
         id: `go_it_${start + i}`,
         title: String(it.name).slice(0, 24),
-        description: `${it.price} ج.م${it.description ? ` — ${String(it.description).slice(0, 48)}` : ''}`
+        description: `${it.price} ج.م${it.description ? ` — ${String(it.description)}` : ''}`.slice(0, 72)
     }));
 
     if (start + pageSize < listItems.length) {
@@ -271,9 +271,13 @@ export async function submitWhatsAppMapLocation(req, res) {
             return res.status(400).json({ error: 'بيانات الموقع غير مكتملة' });
         }
 
-        const session = await WhatsAppBotSession.findOne({ locationToken: token });
+        const session = await WhatsAppBotSession.findOneAndUpdate(
+            { locationToken: token },
+            { $set: { locationToken: '' } },
+            { new: false }
+        );
         if (!session) {
-            return res.status(404).json({ error: 'انتهت صلاحية رابط الخريطة — ارجع للواتساب واكتب «جو».' });
+            return res.status(404).json({ error: 'انتهت صلاحية رابط الخريطة أو تم استخدامه بالفعل — ارجع للواتساب واكتب «جو».' });
         }
 
         const loc = {
