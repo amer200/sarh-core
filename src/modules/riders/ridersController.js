@@ -2589,6 +2589,8 @@ export const merchantOrderAction = async (req, res) => {
 
         if (action === 'accept' || action === 'accept_and_dispatch' || action === 'ready_for_rider') {
             void notifyCustomerOrderWhatsApp(order, 'preparing');
+        } else if (action === 'propose_change') {
+            void notifyCustomerOrderWhatsApp(order, 'propose_change');
         } else if (action === 'reject') {
             void notifyCustomerOrderWhatsApp(order, 'rejected', { reason: order.merchantRejectionReason });
         } else if (action === 'self_deliver') {

@@ -8,7 +8,7 @@ import RiderMerchant from '../riders/models/RiderMerchant.js';
 import DeliveryOrder from '../riders/models/DeliveryOrder.js';
 import WhatsAppMessageLog from '../riders/models/WhatsAppMessageLog.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
-import { handleGoWhatsAppBot } from './whatsappGoBotService.js';
+import { handleGoWhatsAppBot, notifyCustomerOrderWhatsApp } from './whatsappGoBotService.js';
 
 function logWhatsAppMessage(entry) {
     WhatsAppMessageLog.create(entry).catch((err) => {
@@ -553,6 +553,7 @@ export const handleWhatsAppWebhook = async (req, res) => {
                                 targetOrder.proposedOrderAmount = newAmt;
                                 targetOrder.merchantProposalNote = noteText || `تم تعديل سعر الطلب إلى ${newAmt} ج.م`;
                                 await targetOrder.save();
+                                void notifyCustomerOrderWhatsApp(targetOrder, 'propose_change');
                                 await sendWhatsAppReply(
                                     replyTarget,
                                     `تم إرسال التعديل للطلب #${sId} (${newAmt} ج.م) للعميل بنجاح ✅ وبانتظار موافقته الآن.`

@@ -167,6 +167,21 @@ export async function notifyCustomerOrderWhatsApp(order, eventType, extra = {}) 
             return;
         }
 
+        if (eventType === 'propose_change') {
+            const note = order.merchantProposalNote || 'يوجد تعديل على الطلب';
+            const newAmt = order.proposedOrderAmount != null ? Number(order.proposedOrderAmount) : Number(order.orderAmount || 0);
+            const total = newAmt + Number(order.deliveryFee || 0);
+            await sendWhatsAppInteractiveButtons(
+                waPhone,
+                `📩 *ملاحظة من ${order.merchantName || 'المطعم'} على طلبك #${code}:*\n\n📝 ${note}\n💵 سعر الأكل بعد التعديل: *${newAmt} ج.م*\n💰 الإجمالي بالتوصيل: *${total} ج.م*\n\nموافق نبدأ التجهيز؟`,
+                [
+                    { id: `go_acc_prop_${oid}`, title: '✅ موافق على التعديل' },
+                    { id: `go_cancel_ord_${oid}`, title: '❌ إلغاء الطلب' }
+                ]
+            );
+            return;
+        }
+
         if (eventType === 'delivered') {
             await sendWhatsAppInteractiveButtons(
                 waPhone,
@@ -408,6 +423,34 @@ export async function handleGoWhatsAppBot({ msg, senderRaw, senderPhone, senderN
             senderRaw,
             `📦 *حالة طلبك #${ord.orderCode}:*\n${statusLabel}${riderLine}\n💰 الإجمالي: *${total} ج.م*`,
             buttons
+        );
+        return;
+    }
+
+    if (interactiveId.startsWith('go_acc_prop_')) {
+        const oid = interactiveId.replace('go_acc_prop_', '').trim();
+        const ord = await DeliveryOrder.findById(oid);
+        if (!ord || ord.merchantStatus !== 'awaiting_customer_approval') {
+            await sendWhatsAppReply(senderRaw, 'تم تحديث حالة هذا الطلب بالفعل.');
+            return;
+        }
+        if (ord.proposedOrderAmount != null) ord.orderAmount = Number(ord.proposedOrderAmount);
+        ord.merchantStatus = 'preparing';
+        await ord.save();
+        if (ord.merchantId) {
+            RiderMerchant.findById(ord.merchantId).select('name phone').lean().then((m) => {
+                if (m?.phone) {
+                    sendWhatsAppReply(
+                        toWhatsAppEgyptNumber(m.phone),
+                        `✅ وافق العميل على التعديل للطلب #${ord.orderCode} (${ord.orderAmount} ج.م) — يمكنك البدء في التجهيز الآن!`
+                    ).catch(() => {});
+                }
+            }).catch(() => {});
+        }
+        await sendWhatsAppInteractiveButtons(
+            senderRaw,
+            `✅ *تم تأكيد موافقتك على التعديل للطلب #${ord.orderCode}!*\nالمطعم بدأ التجهيز دلوقتي وهنبلغك أول ما الكابتن يتحرك 🛵`,
+            [{ id: `go_track_${oid}`, title: '📦 متابعة طلبي' }]
         );
         return;
     }
