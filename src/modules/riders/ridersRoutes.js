@@ -58,6 +58,7 @@ import {
     getRiderProfile,
     uploadRiderDocuments,
     toggleRiderOnline,
+    respondAvailabilityCheck,
     updateFcmToken,
     sendTestPush,
     getRiderWallet,
@@ -113,6 +114,7 @@ router.post('/customer/addresses', protectRiderCustomer, addCustomerAddress);
 router.delete('/customer/addresses/:idx', protectRiderCustomer, deleteCustomerAddress);
 router.get('/customer/orders', protectRiderCustomer, getCustomerOrders);
 router.patch('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
+router.post('/customer/orders/:orderId/cancel', protectRiderCustomer, cancelCustomerOrder);
 router.post('/customer/disputes', protectRiderCustomer, customerCreateDispute);
 router.post('/customer/orders/:orderId/rate', protectRiderCustomer, customerRateRider);
 router.post('/customer/orders/:orderId/rate-merchant', protectRiderCustomer, customerRateMerchant);
@@ -132,6 +134,7 @@ router.post('/login', authRateLimiter, loginRider);
 router.get('/me', protectRider, getRiderProfile);
 router.post('/me/documents', protectRider, uploadRiderDocuments);
 router.patch('/me/online', protectRider, toggleRiderOnline);
+router.post('/me/availability-check', protectRider, respondAvailabilityCheck);
 router.patch('/me/fcm-token', protectRider, updateFcmToken);
 router.post('/me/test-push', protectRider, sendTestPush);
 router.get('/me/wallet', protectRider, getRiderWallet);

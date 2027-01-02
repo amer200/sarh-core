@@ -967,6 +967,22 @@ export const uploadRiderDocuments = async (req, res) => {
     }
 };
 
+const isWithinOperatingWindow = (nowMs = Date.now()) => {
+    const cairoHour = new Date(nowMs + 2 * 60 * 60 * 1000).getUTCHours();
+    return cairoHour >= 12 || cairoHour < 2;
+};
+
+const computeOfflineRemindAt = (fromMs = Date.now()) => {
+    const targetMs = fromMs + 8 * 60 * 60 * 1000;
+    const cairoTarget = new Date(targetMs + 2 * 60 * 60 * 1000);
+    const cairoHour = cairoTarget.getUTCHours();
+    if (cairoHour >= 2 && cairoHour < 12) {
+        cairoTarget.setUTCHours(12, 0, 0, 0);
+        return new Date(cairoTarget.getTime() - 2 * 60 * 60 * 1000);
+    }
+    return new Date(targetMs);
+};
+
 export const toggleRiderOnline = async (req, res) => {
     try {
         if (isRiderDocsExpired(req.rider)) {
@@ -979,9 +995,14 @@ export const toggleRiderOnline = async (req, res) => {
             ? req.body.isOnline
             : !req.rider.isOnline;
 
+        const now = new Date();
+        const updateFields = nextOnline
+            ? { isOnline: true, lastSeenAt: now, onlineSince: now, availabilityCheckSentAt: null, offlineRemindAt: null }
+            : { isOnline: false, lastSeenAt: now, onlineSince: null, availabilityCheckSentAt: null, offlineRemindAt: computeOfflineRemindAt(now.getTime()) };
+
         const updated = await Rider.findByIdAndUpdate(
             req.rider._id,
-            { $set: { isOnline: nextOnline, lastSeenAt: new Date() } },
+            { $set: updateFields },
             { new: true }
         ).select('-pinHash');
 
@@ -990,6 +1011,105 @@ export const toggleRiderOnline = async (req, res) => {
         console.error('toggleRiderOnline Error:', error);
         return res.status(500).json({ error: 'تعذر تحديث حالة التواجد' });
     }
+};
+
+export const respondAvailabilityCheck = async (req, res) => {
+    try {
+        const available = Boolean(req.body?.available);
+        const now = new Date();
+        const updateFields = available
+            ? { isOnline: true, lastSeenAt: now, onlineSince: now, availabilityCheckSentAt: null, offlineRemindAt: null }
+            : { isOnline: false, lastSeenAt: now, onlineSince: null, availabilityCheckSentAt: null, offlineRemindAt: computeOfflineRemindAt(now.getTime()) };
+
+        const updated = await Rider.findByIdAndUpdate(
+            req.rider._id,
+            { $set: updateFields },
+            { new: true }
+        ).select('-pinHash');
+
+        return res.status(200).json({ rider: updated });
+    } catch (error) {
+        console.error('respondAvailabilityCheck Error:', error);
+        return res.status(500).json({ error: 'تعذر تسجيل رد التوافر' });
+    }
+};
+
+export const runRiderAvailabilityScheduler = async () => {
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const sixHoursAgo = new Date(nowMs - 6 * 60 * 60 * 1000);
+    const thirtyMinAgo = new Date(nowMs - 30 * 60 * 1000);
+
+    // 1. تحويل تلقائي لأوفلاين لو عدّت 30 دقيقة على إشعار السؤال بدون رد
+    const unresponded = await Rider.find({
+        status: 'active',
+        isOnline: true,
+        availabilityCheckSentAt: { $ne: null, $lte: thirtyMinAgo }
+    }).select('_id').lean();
+    if (unresponded.length > 0) {
+        await Rider.updateMany(
+            { _id: { $in: unresponded.map((r) => r._id) } },
+            {
+                $set: {
+                    isOnline: false,
+                    onlineSince: null,
+                    availabilityCheckSentAt: null,
+                    offlineRemindAt: computeOfflineRemindAt(nowMs)
+                }
+            }
+        );
+    }
+
+    // 2. إرسال إشعار هادي بعد 6 ساعات للسؤال عن التوافر
+    const dueCheck = await Rider.find({
+        status: 'active',
+        isOnline: true,
+        availabilityCheckSentAt: null,
+        $or: [
+            { onlineSince: { $ne: null, $lte: sixHoursAgo } },
+            { onlineSince: null, lastSeenAt: { $ne: null, $lte: sixHoursAgo } }
+        ]
+    }).select('_id fcmToken').lean();
+
+    for (const r of dueCheck) {
+        await Rider.updateOne({ _id: r._id }, { $set: { availabilityCheckSentAt: now } });
+        if (r.fcmToken) {
+            await sendPushToRiderToken({
+                riderId: r._id,
+                fcmToken: r.fcmToken,
+                title: 'لسه متاح في الشارع؟ 🛵',
+                body: 'بقالك 6 ساعات متاح على صَرْح Go — افتح التطبيق وأكد لو لسه شغال أو اقفل متاح.',
+                data: { type: 'availability_check' },
+                quiet: true
+            }).catch(() => {});
+        }
+    }
+
+    // 3. تذكير الـ 8 ساعات للكابتن اللي قفل متاح (داخل نافذة التشغيل 12 ظهراً – 2 صباحاً فقط)
+    let remindedCount = 0;
+    if (isWithinOperatingWindow(nowMs)) {
+        const dueRemind = await Rider.find({
+            status: 'active',
+            isOnline: false,
+            offlineRemindAt: { $ne: null, $lte: now },
+            fcmToken: { $type: 'string', $ne: '' }
+        }).select('_id fcmToken').lean();
+
+        for (const r of dueRemind) {
+            await Rider.updateOne({ _id: r._id }, { $set: { offlineRemindAt: null } });
+            await sendPushToRiderToken({
+                riderId: r._id,
+                fcmToken: r.fcmToken,
+                title: 'الأوردرات شغالة في أسوان 🛵',
+                body: 'لو جاهز تنزل الشارع دلوقتي افتح صَرْح Go وفعّل متاح!',
+                data: { type: 'offline_reminder' },
+                quiet: true
+            }).catch(() => {});
+            remindedCount += 1;
+        }
+    }
+
+    return { autoOfflined: unresponded.length, checksSent: dueCheck.length, remindersSent: remindedCount };
 };
 
 export const updateFcmToken = async (req, res) => {
@@ -1913,7 +2033,7 @@ const countFreeOnlineRiders = async (city = 'aswan') => {
         _id: { $nin: busyRiderIds },
         $or: [
             { lastSeenAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) } },
-            { fcmToken: { $type: 'string', $ne: '' }, lastSeenAt: { $gte: new Date(Date.now() - 60 * 60 * 1000) } }
+            { fcmToken: { $type: 'string', $ne: '' }, lastSeenAt: { $gte: new Date(Date.now() - 6 * 60 * 60 * 1000) } }
         ]
     });
     const pendingPrepCount = await DeliveryOrder.countDocuments({
@@ -2038,7 +2158,8 @@ export const publicGetMerchants = async (req, res) => {
             const shiftExpired = Boolean(m.shiftEndsAt && new Date(m.shiftEndsAt).getTime() <= nowMs);
             return { ...m, isOpen: Boolean(m.isOpen && !shiftExpired) };
         });
-        return res.status(200).json({ merchants: normalizedMerchants, freeOnlineRiders });
+        const inOperatingWindow = isWithinOperatingWindow();
+        return res.status(200).json({ merchants: normalizedMerchants, freeOnlineRiders, inOperatingWindow });
     } catch (error) {
         console.error('publicGetMerchants Error:', error);
         return res.status(500).json({ error: 'تعذر تحميل قائمة المطاعم والمحلات' });
@@ -2141,13 +2262,23 @@ export const customerCreateMerchantOrder = async (req, res) => {
             }
         }
 
-        // خط الدفاع #1 (Zero-Rider Guard): منع الطلب لو مفيش كابتن متاح حالياً
+        // خط الدفاع #1 (Zero-Rider Guard): منع الطلب خارج نافذة التشغيل لو مفيش كابتن متاح، والسماح مع تنبيه عاجل داخل نافذة التشغيل (12 ظهراً – 2 صباحاً)
         const freeOnlineRiders = await countFreeOnlineRiders(merchant.city || 'aswan');
-        if (freeOnlineRiders <= 0) {
+        const inOperatingWindow = isWithinOperatingWindow();
+        if (freeOnlineRiders <= 0 && !inOperatingWindow) {
             return res.status(503).json({
                 code: 'NO_RIDERS_AVAILABLE',
                 error: 'كل الكباتن في مشاوير حالياً — جرّب بعد دقائق قليلة.'
             });
+        }
+        if (freeOnlineRiders <= 0 && inOperatingWindow) {
+            sendTelegramAlert(
+                `🚨 <b>طلب جديد بدون Heartbeat كابتن نشط (داخل نافذة التشغيل)</b>\n` +
+                `• المطعم: ${merchant.name}\n` +
+                `• العميل: ${req.riderCustomer.name || 'عميل'} (${req.riderCustomer.phone})\n` +
+                `• قيمة الأصناف: ${itemsTotal} ج.م\n` +
+                `• يرجى التأكد من توفر كابتن أونلاين فوراً!`
+            );
         }
 
         const estimate = await computeFareEstimate(cfg, merchant.coords, dropoffCoords);

@@ -7,6 +7,7 @@ import LoungeSession from './modules/lounge/models/LoungeSession.js';
 import Tenant from './models/Tenant.js';
 import { runBootstrapSeed } from './seeders/bootstrapSeed.js';
 import { sendDailyMerchantShiftReminders } from './modules/webhook/whatsappWebhookController.js';
+import { runRiderAvailabilityScheduler } from './modules/riders/ridersController.js';
 
 const PORT = process.env.PORT || 5000;
 const CENTRAL_DB_URI = process.env.CENTRAL_DB_URI || 'mongodb://127.0.0.1:27017/sarh_central';
@@ -51,6 +52,17 @@ mongoose.connect(CENTRAL_DB_URI)
                     .catch((e) => console.error('Daily reminder error:', e.message));
             }
         }, 5 * 60 * 1000);
+
+        // جدولة فحص توافر الكباتن كل 10 دقائق (إشعار 6 ساعات + تحويل أوفلاين بعد 30 دقيقة + تذكير 8 ساعات)
+        setInterval(() => {
+            runRiderAvailabilityScheduler()
+                .then((r) => {
+                    if (r.autoOfflined || r.checksSent || r.remindersSent) {
+                        console.log('🛵 Rider availability scheduler:', r);
+                    }
+                })
+                .catch((e) => console.error('Rider availability scheduler error:', e.message));
+        }, 10 * 60 * 1000);
     })
     .catch((err) => {
         console.error('❌ Database connection failed:', err);
