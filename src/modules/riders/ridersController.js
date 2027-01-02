@@ -21,6 +21,7 @@ import {
     toWhatsAppEgyptNumber,
     sendDailyMerchantShiftReminders
 } from '../webhook/whatsappWebhookController.js';
+import { notifyCustomerOrderWhatsApp } from '../webhook/whatsappGoBotService.js';
 import { isFcmConfigured, notifyAvailableRiders, sendPushToRiderToken, sendPushToMerchantToken, broadcastPushToCustomers } from './fcmService.js';
 import { getVapidPublicKey, broadcastWebPushToCustomers } from './webPushService.js';
 
@@ -1334,6 +1335,7 @@ export const claimOrder = async (req, res) => {
                 .then((m) => (m ? sendMerchantCaptainClaimedWhatsApp(m, claimed, req.rider) : null))
                 .catch(() => {});
         }
+        void notifyCustomerOrderWhatsApp(claimed, 'accepted', { rider: req.rider });
 
         return res.status(200).json({
             message: 'تم قبول الأوردر بنجاح! انطلق للاستلام.',
@@ -1377,6 +1379,9 @@ export const updateOrderStatus = async (req, res) => {
         }
 
         await order.save();
+        if (status === 'picked_up' || status === 'delivered') {
+            void notifyCustomerOrderWhatsApp(order, status, { rider: req.rider });
+        }
         return res.status(200).json({ order });
     } catch (error) {
         console.error('updateOrderStatus Error:', error);
@@ -2581,6 +2586,16 @@ export const merchantOrderAction = async (req, res) => {
         }
 
         await order.save();
+
+        if (action === 'accept' || action === 'accept_and_dispatch' || action === 'ready_for_rider') {
+            void notifyCustomerOrderWhatsApp(order, 'preparing');
+        } else if (action === 'reject') {
+            void notifyCustomerOrderWhatsApp(order, 'rejected', { reason: order.merchantRejectionReason });
+        } else if (action === 'self_deliver') {
+            void notifyCustomerOrderWhatsApp(order, 'picked_up', { rider: { name: `دليفري ${req.riderMerchant?.name || 'المطعم'}` } });
+        } else if (action === 'self_delivered') {
+            void notifyCustomerOrderWhatsApp(order, 'delivered');
+        }
 
         if ((action === 'ready_for_rider' || action === 'accept_and_dispatch') && order.status === 'pending' && !order.riderId) {
             void notifyAvailableRiders({

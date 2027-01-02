@@ -6,6 +6,7 @@ import DeliveryOrder from '../riders/models/DeliveryOrder.js';
 import RidersConfig from '../riders/models/RidersConfig.js';
 import { notifyAvailableRiders } from '../riders/fcmService.js';
 import {
+    toWhatsAppEgyptNumber,
     sendWhatsAppReply,
     sendWhatsAppInteractiveButtons,
     sendWhatsAppInteractiveList,
@@ -100,6 +101,87 @@ const sendMainMenu = async (senderRaw, customerName) => {
         ]
     );
 };
+
+const ORDER_STATUS_AR = {
+    pending: '⏳ في انتظار الكابتن / المطعم',
+    accepted: '🛵 كابتن قبل طلبك وفي طريقه للاستلام',
+    picked_up: '🚀 الكابتن استلم الطلب وفي الطريق إليك',
+    delivered: '✅ تم التسليم بنجاح',
+    cancelled: '❌ تم إلغاء الطلب'
+};
+
+export async function notifyCustomerOrderWhatsApp(order, eventType, extra = {}) {
+    try {
+        const waPhone = toWhatsAppEgyptNumber(order?.customerPhone);
+        if (!waPhone || !order?._id) return;
+        const oid = String(order._id);
+        const code = order.orderCode || oid.slice(-4).toUpperCase();
+        const riderName = extra?.rider?.name || order?.riderId?.name || 'كابتن صَرْح';
+        const riderPhone = extra?.rider?.phone || order?.riderId?.phone || '';
+
+        if (eventType === 'preparing') {
+            await sendWhatsAppInteractiveButtons(
+                waPhone,
+                `🔥 *المطعم وافق على طلبك #${code}!*\nمطعم *${order.merchantName || 'المطعم'}* بدأ يجهّز طلبك دلوقتي وهيتسلّم لأقرب كابتن فوراً.`,
+                [
+                    { id: `go_track_${oid}`, title: '📦 متابعة طلبي' },
+                    { id: `go_cancel_ord_${oid}`, title: '❌ إلغاء الطلب' }
+                ]
+            );
+            return;
+        }
+
+        if (eventType === 'rejected') {
+            const reason = extra?.reason || order.merchantRejectionReason || 'المطعم مشغول حالياً';
+            await sendWhatsAppInteractiveButtons(
+                waPhone,
+                `عذراً يا فندم — اعتذر *${order.merchantName || 'المطعم'}* عن طلبك #${code}.\nالسبب: _${reason}_\n\nتقدر تختار مطعم تاني مفتوح دلوقتي بضغطة واحدة 👇`,
+                [
+                    { id: 'go_food', title: '🍔 مطعم تاني' },
+                    { id: 'go_menu', title: '🏠 القائمة الرئيسية' }
+                ]
+            );
+            return;
+        }
+
+        if (eventType === 'accepted') {
+            await sendWhatsAppInteractiveButtons(
+                waPhone,
+                `🛵 *كابتن قبل طلبك #${code}!*\n👤 الكابتن: *${riderName}*${riderPhone ? `\n📱 الموبايل: ${riderPhone}` : ''}\nجاري التوجه للاستلام دلوقتي.`,
+                [
+                    { id: `go_track_${oid}`, title: '📦 متابعة طلبي' },
+                    { id: 'go_menu', title: '🏠 القائمة الرئيسية' }
+                ]
+            );
+            return;
+        }
+
+        if (eventType === 'picked_up') {
+            await sendWhatsAppInteractiveButtons(
+                waPhone,
+                `🚀 *طلبك #${code} في الطريق ليك دلوقتي!*\n👤 الكابتن: *${riderName}*${riderPhone ? `\n📱 الموبايل: ${riderPhone}` : ''}\nخليك جاهز للاستلام 🛵💨`,
+                [
+                    { id: `go_track_${oid}`, title: '📦 متابعة طلبي' }
+                ]
+            );
+            return;
+        }
+
+        if (eventType === 'delivered') {
+            await sendWhatsAppInteractiveButtons(
+                waPhone,
+                `🎉 *تم تسليم طلبك #${code} بنجاح — بالهنا والشفا!*\nإيه رأيك في تجربتك مع *جو — SARH Go* النهاردة؟`,
+                [
+                    { id: `go_rate_good_${oid}`, title: '⭐ ممتاز' },
+                    { id: `go_rate_issue_${oid}`, title: '⚠️ فيه ملاحظة' },
+                    { id: 'go_food', title: '🍔 طلب جديد' }
+                ]
+            );
+        }
+    } catch (err) {
+        console.error('notifyCustomerOrderWhatsApp error:', err.message);
+    }
+}
 
 const sendLocationPrompt = async (senderRaw, label, locationToken, mode = 'dropoff') => {
     const mapUrl = `${FRONTEND_URL}/riders/pick-location?t=${locationToken}&mode=${mode}`;
@@ -302,6 +384,92 @@ export async function handleGoWhatsAppBot({ msg, senderRaw, senderPhone, senderN
     const normalizedText = String(bodyText || '').trim().toLowerCase();
 
     let session = await WhatsAppBotSession.findOne({ phone: phoneKey });
+
+    // أزرار متابعة الطلب والإلغاء والتقييم (تعمل في أي وقت حتى بدون جلسة نشطة)
+    if (interactiveId.startsWith('go_track_')) {
+        const oid = interactiveId.replace('go_track_', '').trim();
+        const ord = await DeliveryOrder.findById(oid).populate('riderId', 'name phone').lean().catch(() => null);
+        if (!ord) {
+            await sendWhatsAppReply(senderRaw, 'تعذر العثور على هذا الطلب. اكتب *جو* لبدء طلب جديد.');
+            return;
+        }
+        const statusLabel = ORDER_STATUS_AR[ord.status] || ord.status;
+        const total = (Number(ord.orderAmount) || 0) + (Number(ord.deliveryFee) || 0);
+        const riderLine = ord.riderId?.name
+            ? `\n🛵 الكابتن: *${ord.riderId.name}*${ord.riderId.phone ? ` (${ord.riderId.phone})` : ''}`
+            : '';
+        const buttons = [{ id: `go_track_${oid}`, title: '🔄 تحديث الحالة' }];
+        if (ord.status === 'pending') {
+            buttons.push({ id: `go_cancel_ord_${oid}`, title: '❌ إلغاء الطلب' });
+        } else {
+            buttons.push({ id: 'go_menu', title: '🏠 القائمة الرئيسية' });
+        }
+        await sendWhatsAppInteractiveButtons(
+            senderRaw,
+            `📦 *حالة طلبك #${ord.orderCode}:*\n${statusLabel}${riderLine}\n💰 الإجمالي: *${total} ج.م*`,
+            buttons
+        );
+        return;
+    }
+
+    if (interactiveId.startsWith('go_cancel_ord_')) {
+        const oid = interactiveId.replace('go_cancel_ord_', '').trim();
+        const ord = await DeliveryOrder.findById(oid);
+        if (!ord) {
+            await sendWhatsAppReply(senderRaw, 'الطلب غير موجود.');
+            return;
+        }
+        if (ord.status !== 'pending') {
+            await sendWhatsAppReply(senderRaw, 'عذراً، لا يمكن إلغاء الطلب بعد قبول الكابتن أو استلامه.');
+            return;
+        }
+        ord.status = 'cancelled';
+        ord.cancelledAt = new Date();
+        ord.cancelReason = 'إلغاء من العميل عبر واتساب';
+        await ord.save();
+        await sendWhatsAppInteractiveButtons(
+            senderRaw,
+            `تم إلغاء طلبك #${ord.orderCode} بنجاح ✅\nلو تحب تطلب حاجة تانية إحنا جاهزين في أي وقت 👇`,
+            [
+                { id: 'go_food', title: '🍔 طلب جديد' },
+                { id: 'go_menu', title: '🏠 القائمة الرئيسية' }
+            ]
+        );
+        return;
+    }
+
+    if (interactiveId.startsWith('go_rate_good_')) {
+        await sendWhatsAppInteractiveButtons(
+            senderRaw,
+            'شكراً لذوقك وتقييمك الجميل ⭐❤️\nمبسوطين إن الخدمة عجبتك — مستنيينك في طلبك الجاي مع *جو*!',
+            [
+                { id: 'go_food', title: '🍔 طلب جديد' },
+                { id: 'go_menu', title: '🏠 القائمة الرئيسية' }
+            ]
+        );
+        return;
+    }
+
+    if (interactiveId.startsWith('go_rate_issue_')) {
+        const oid = interactiveId.replace('go_rate_issue_', '').trim();
+        const botToken = process.env.TELEGRAM_ALERT_BOT_TOKEN;
+        const chatId = process.env.TELEGRAM_ALERT_CHAT_ID;
+        if (botToken && chatId) {
+            fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chat_id: chatId,
+                    text: `⚠️ ملاحظة عميل واتساب بعد التسليم\n• الطلب: ${oid}\n• العميل: ${senderName || 'عميل'} (${phoneKey})`
+                })
+            }).catch(() => {});
+        }
+        await sendWhatsAppReply(
+            senderRaw,
+            'آسفين جداً لو في أي حاجة ما عجبتكش 🙏\nتم إبلاغ إدارة *صَرْح جو* فوراً وهنتواصل معاك نحلّها حالاً.'
+        );
+        return;
+    }
 
     if (!session || RESET_WORDS.has(normalizedText) || interactiveId === 'go_cancel' || interactiveId === 'go_menu') {
         await saveSession(phoneKey, senderRaw, senderName, 'main_menu', {});
