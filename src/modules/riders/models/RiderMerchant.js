@@ -5,6 +5,8 @@ const menuItemSchema = new mongoose.Schema({
     name: { type: String, required: true, trim: true },
     price: { type: Number, required: true, min: 0 },
     category: { type: String, default: 'عام', trim: true },
+    description: { type: String, default: '', trim: true, maxlength: 240 },
+    imageUrl: { type: String, default: '', trim: true },
     isAvailable: { type: Boolean, default: true }
 }, { _id: false });
 

@@ -2755,6 +2755,8 @@ export const merchantUpdateMenu = async (req, res) => {
                 name: String(m.name).trim(),
                 price: Math.max(0, Number(m.price) || 0),
                 category: String(m.category || 'عام').trim(),
+                description: String(m.description || '').trim().slice(0, 240),
+                imageUrl: String(m.imageUrl || '').trim(),
                 isAvailable: m.isAvailable !== false
             }));
         const updated = await RiderMerchant.findByIdAndUpdate(
@@ -2860,6 +2862,8 @@ export const adminUpdateMerchant = async (req, res) => {
                     name: String(it.name).trim(),
                     price: Math.max(0, Number(it.price) || 0),
                     category: String(it.category || 'عام').trim(),
+                    description: String(it.description || '').trim().slice(0, 240),
+                    imageUrl: String(it.imageUrl || '').trim(),
                     isAvailable: it.isAvailable !== false
                 }));
         }
