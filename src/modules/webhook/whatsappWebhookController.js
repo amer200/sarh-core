@@ -8,6 +8,7 @@ import RiderMerchant from '../riders/models/RiderMerchant.js';
 import DeliveryOrder from '../riders/models/DeliveryOrder.js';
 import WhatsAppMessageLog from '../riders/models/WhatsAppMessageLog.js';
 import { finalizeTenantCreation } from '../tenant/tenantController.js';
+import { handleGoWhatsAppBot } from './whatsappGoBotService.js';
 
 function logWhatsAppMessage(entry) {
     WhatsAppMessageLog.create(entry).catch((err) => {
@@ -173,6 +174,57 @@ export async function sendWhatsAppInteractiveButtons(target, bodyText, buttons) 
         return { ok: true };
     } catch (err) {
         console.error('WhatsApp interactive error:', err.message);
+        return { ok: false, error: err.message };
+    }
+}
+
+export async function sendWhatsAppInteractiveList(target, bodyText, buttonText, sections) {
+    const token = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+    if (!token || !phoneNumberId) return { ok: false, error: 'missing_env' };
+
+    const toPhone = typeof target === 'string' ? target : (target?.to || '');
+    const recipientId = typeof target === 'object' ? (target?.recipient || '') : '';
+    const payload = {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        type: 'interactive',
+        interactive: {
+            type: 'list',
+            body: { text: String(bodyText || '').slice(0, 1024) },
+            action: {
+                button: String(buttonText || 'اختر').slice(0, 20),
+                sections: (sections || []).slice(0, 10)
+            }
+        }
+    };
+    if (toPhone) payload.to = toPhone;
+    else if (recipientId) payload.recipient = recipientId;
+    else return { ok: false, error: 'missing_recipient' };
+
+    try {
+        const resp = await fetch(`https://graph.facebook.com/v21.0/${phoneNumberId}/messages`, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(payload)
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            console.error('WhatsApp list failed:', resp.status, errText);
+            return { ok: false, error: errText };
+        }
+        logWhatsAppMessage({
+            direction: 'out',
+            phone: toPhone || recipientId,
+            messageType: 'interactive',
+            body: String(bodyText || '').trim()
+        });
+        return { ok: true };
+    } catch (err) {
+        console.error('WhatsApp list error:', err.message);
         return { ok: false, error: err.message };
     }
 }
@@ -653,10 +705,13 @@ export const handleWhatsAppWebhook = async (req, res) => {
                     }
 
                     if (!codeMatch) {
-                        await sendWhatsAppReply(
+                        await handleGoWhatsAppBot({
+                            msg,
                             senderRaw,
-                            `أهلاً بحضرتك في صَرْح Lounge 👋\nهذا الرقم مخصص لتفعيل الحسابات تلقائياً.\nللاستفسار أو الدعم والمبيعات وتجهيز صالتك مجاناً، تواصل معنا مباشرة على واتساب المبيعات:\n${SALES_WHATSAPP_NUMBER}\n${SALES_WHATSAPP_LINK}`
-                        );
+                            senderPhone,
+                            senderName,
+                            bodyText
+                        });
                         continue;
                     }
 
