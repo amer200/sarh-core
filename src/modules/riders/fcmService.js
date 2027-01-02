@@ -95,7 +95,7 @@ const stringifyDataPayload = (data = {}) => {
     return out;
 };
 
-const buildAndroidMessage = ({ fcmToken, title, body, data = {} }) => ({
+const buildAndroidMessage = ({ fcmToken, title, body, data = {}, quiet = false }) => ({
     token: fcmToken,
     notification: {
         title: String(title || 'أوردر جديد على صَرْح Go'),
@@ -103,14 +103,14 @@ const buildAndroidMessage = ({ fcmToken, title, body, data = {} }) => ({
     },
     data: stringifyDataPayload({
         ...data,
-        channelId: LOUD_CHANNEL_ID,
-        sound: LOUD_SOUND_NAME
+        channelId: quiet ? 'sarh_general' : LOUD_CHANNEL_ID,
+        sound: quiet ? 'default' : LOUD_SOUND_NAME
     }),
     android: {
-        priority: 'high',
+        priority: quiet ? 'normal' : 'high',
         notification: {
-            channelId: LOUD_CHANNEL_ID,
-            sound: LOUD_SOUND_NAME,
+            channelId: quiet ? 'sarh_general' : LOUD_CHANNEL_ID,
+            sound: quiet ? 'default' : LOUD_SOUND_NAME,
             defaultVibrateTimings: true,
             visibility: 'public'
         }
@@ -125,7 +125,7 @@ const isInvalidTokenError = (error) => {
     );
 };
 
-export const sendPushToRiderToken = async ({ riderId, fcmToken, title, body, data = {} }) => {
+export const sendPushToRiderToken = async ({ riderId, fcmToken, title, body, data = {}, quiet = false }) => {
     const messaging = getMessaging();
     if (!messaging) {
         return { configured: false, sent: false, skipped: true };
@@ -138,7 +138,7 @@ export const sendPushToRiderToken = async ({ riderId, fcmToken, title, body, dat
 
     try {
         const messageId = await messaging.send(
-            buildAndroidMessage({ fcmToken: cleanToken, title, body, data })
+            buildAndroidMessage({ fcmToken: cleanToken, title, body, data, quiet })
         );
         return { configured: true, sent: true, messageId };
     } catch (error) {

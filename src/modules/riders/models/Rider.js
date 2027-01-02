@@ -54,6 +54,18 @@ const riderSchema = new mongoose.Schema({
         type: Date,
         default: null
     },
+    onlineSince: {
+        type: Date,
+        default: null
+    },
+    availabilityCheckSentAt: {
+        type: Date,
+        default: null
+    },
+    offlineRemindAt: {
+        type: Date,
+        default: null
+    },
     completedOrdersCount: {
         type: Number,
         default: 0
