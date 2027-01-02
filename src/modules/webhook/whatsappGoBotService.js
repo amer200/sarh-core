@@ -124,8 +124,7 @@ export async function notifyCustomerOrderWhatsApp(order, eventType, extra = {}) 
                 waPhone,
                 `🔥 *المطعم وافق على طلبك #${code}!*\nمطعم *${order.merchantName || 'المطعم'}* بدأ يجهّز طلبك دلوقتي وهيتسلّم لأقرب كابتن فوراً.`,
                 [
-                    { id: `go_track_${oid}`, title: '📦 متابعة طلبي' },
-                    { id: `go_cancel_ord_${oid}`, title: '❌ إلغاء الطلب' }
+                    { id: `go_track_${oid}`, title: '📦 متابعة طلبي' }
                 ]
             );
             return;
@@ -414,7 +413,8 @@ export async function handleGoWhatsAppBot({ msg, senderRaw, senderPhone, senderN
             ? `\n🛵 الكابتن: *${ord.riderId.name}*${ord.riderId.phone ? ` (${ord.riderId.phone})` : ''}`
             : '';
         const buttons = [{ id: `go_track_${oid}`, title: '🔄 تحديث الحالة' }];
-        if (ord.status === 'pending') {
+        const canCancel = ord.status === 'pending' && !['preparing', 'ready'].includes(ord.merchantStatus);
+        if (canCancel) {
             buttons.push({ id: `go_cancel_ord_${oid}`, title: '❌ إلغاء الطلب' });
         } else {
             buttons.push({ id: 'go_menu', title: '🏠 القائمة الرئيسية' });
@@ -462,8 +462,8 @@ export async function handleGoWhatsAppBot({ msg, senderRaw, senderPhone, senderN
             await sendWhatsAppReply(senderRaw, 'الطلب غير موجود.');
             return;
         }
-        if (ord.status !== 'pending') {
-            await sendWhatsAppReply(senderRaw, 'عذراً، لا يمكن إلغاء الطلب بعد قبول الكابتن أو استلامه.');
+        if (ord.status !== 'pending' || ['preparing', 'ready'].includes(ord.merchantStatus)) {
+            await sendWhatsAppReply(senderRaw, 'عذراً، المطعم بدأ بالفعل في تجهيز طلبك ولا يمكن إلغاؤه الآن.');
             return;
         }
         ord.status = 'cancelled';
